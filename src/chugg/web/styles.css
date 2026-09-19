@@ -999,13 +999,48 @@ body.dragging-piece .square {
   justify-content: center;
   container-type: size;
 }
+.board-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
 .board-wrap {
   position: relative;
   border: 4px solid #e9eedd;
   border-radius: 7px;
   overflow: hidden;
-  width: min(100%, 100cqh);
+  width: min(100%, calc(100cqh - 24px));
   aspect-ratio: 1;
+}
+@keyframes wrongBoardFlashOdd {
+  from {
+    border-color: #c9564f;
+    box-shadow: 0 0 0 3px rgb(201 86 79 / 42%), 0 0 18px rgb(201 86 79 / 32%);
+  }
+  to {
+    border-color: #e9eedd;
+    box-shadow: 0 0 0 11px rgb(201 86 79 / 0%), 0 0 24px rgb(201 86 79 / 0%);
+  }
+}
+@keyframes wrongBoardFlashEven {
+  from {
+    border-color: #c9564f;
+    box-shadow: 0 0 0 3px rgb(201 86 79 / 42%), 0 0 18px rgb(201 86 79 / 32%);
+  }
+  to {
+    border-color: #e9eedd;
+    box-shadow: 0 0 0 11px rgb(201 86 79 / 0%), 0 0 24px rgb(201 86 79 / 0%);
+  }
+}
+.board-wrap.wrong-flash-odd {
+  animation: wrongBoardFlashOdd 0.5s ease-out forwards;
+}
+.board-wrap.wrong-flash-even {
+  animation: wrongBoardFlashEven 0.5s ease-out forwards;
 }
 .training-details {
   flex-shrink: 0;
@@ -1032,10 +1067,18 @@ body.dragging-piece .square {
   gap: 10px;
   min-height: 44px;
 }
+.drill-actions {
+  justify-content: flex-end;
+}
 .feedback {
-  flex: 1;
   min-width: 0;
   color: #76896a;
+}
+.board-feedback {
+  flex: 0 0 18px;
+  width: 100%;
+  text-align: center;
+  font-weight: 600;
 }
 .feedback p {
   margin: 0;
@@ -1044,6 +1087,9 @@ body.dragging-piece .square {
 }
 .feedback.is-hint {
   color: #8c7c40;
+}
+.feedback.is-wrong {
+  color: #b94842;
 }
 .hint-button {
   flex-shrink: 0;

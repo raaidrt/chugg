@@ -49,6 +49,7 @@ class Drill:
     selected: str | None = None
     hints: int = 0
     mistakes: int = 0
+    move_mistakes: int = 0
     hint: bool = False
     message: str = "Your move."
     promotion: tuple[str, str] | None = None
@@ -85,11 +86,28 @@ class Drill:
         self.selected = None
         if verdict == "correct":
             self.ply += 1
+            self.move_mistakes = 0
             self.hint = False
             self.message = "Correct."
         else:
             self.mistakes += 1
-            self.message = "Illegal move." if verdict == "illegal" else "Not this line. Try again."
+            self.move_mistakes += 1
+            if self.move_mistakes >= 2:
+                if not self.hint:
+                    self.hints += 1
+                    self.hint = True
+                self.message = f"Wrong line — play {self.hint_san}."
+            else:
+                self.message = (
+                    "Wrong line — that move is illegal."
+                    if verdict == "illegal"
+                    else "Wrong line. Try again."
+                )
+
+    @property
+    def hint_san(self) -> str:
+        move = self.board.parse_uci(self.line["moves"][self.ply])
+        return self.board.san(move)
 
     def select(self, square: str) -> None:
         if not self.own_turn or self.promotion:
@@ -142,7 +160,7 @@ class Drill:
         if self.own_turn and not self.hint:
             self.hints += 1
             self.hint = True
-            self.message = f"Play {notation(self.line['moves'][: self.ply + 1]).split(' ')[-1]}."
+            self.message = f"Play {self.hint_san}."
 
     def reply(self) -> None:
         if not self.introducing and not self.done and not self.own_turn:

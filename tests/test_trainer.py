@@ -4,6 +4,7 @@ import pytest
 from chugg.catalog import openings
 from chugg.models import OpeningLine, Side
 from chugg.trainer import Drill, check_move, notation, player_move_count, position_at
+from chugg.views import trainer
 
 ITALIAN = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"]
 
@@ -80,13 +81,17 @@ def test_move_covers_drag_and_drop_paths() -> None:
     drill.move("e7", "e5")
     assert drill.selected is None and drill.mistakes == 0
     drill.move("e2", "e5")
-    assert drill.mistakes == 1 and drill.message == "Illegal move."
+    assert drill.mistakes == drill.move_mistakes == 1
+    assert drill.message == "Wrong line — that move is illegal."
     drill.move("e2", "d2")
     assert drill.selected == "d2" and drill.mistakes == 1
     drill.move("d2", "d4")
-    assert drill.mistakes == 2 and drill.message == "Not this line. Try again."
+    assert drill.mistakes == drill.move_mistakes == 2
+    assert drill.hints == 1 and drill.hint
+    assert drill.message == "Wrong line — play e4."
     drill.move("e2", "e4")
-    assert drill.ply == 1 and drill.message == "Correct."
+    assert drill.ply == 1 and drill.move_mistakes == 0
+    assert not drill.hint and drill.message == "Correct."
 
 
 def test_move_opens_promotion_picker() -> None:
@@ -121,13 +126,13 @@ def test_hints_errors_selection_and_odd_endings() -> None:
     assert drill.selected is None
     drill.select("e2")
     drill.select("e5")
-    assert drill.mistakes == 1 and drill.message == "Illegal move."
+    assert drill.mistakes == 1 and drill.message == "Wrong line — that move is illegal."
     drill.select("d2")
     drill.select("d4")
-    assert drill.mistakes == 2 and drill.message == "Not this line. Try again."
+    assert drill.mistakes == 2 and drill.message == "Wrong line — play e4."
     drill.show_hint()
     drill.show_hint()
-    assert drill.hints == 1 and drill.message == "Play e4."
+    assert drill.hints == 1 and drill.hint
     drill.select("e2")
     drill.select("e4")
     assert drill.ply == 1 and not drill.hint and not drill.own_turn
@@ -137,3 +142,29 @@ def test_hints_errors_selection_and_odd_endings() -> None:
     assert player_move_count([*ITALIAN, "e1g1"], "b") == 3
     assert player_move_count(ITALIAN, "b", 1) == 0
     assert player_move_count(ITALIAN, "w", 5) == 3
+
+
+def test_wrong_guess_count_resets_for_the_next_player_move() -> None:
+    drill = Drill(openings[1], "w", introducing=False)
+    drill.move("d2", "d4")
+    assert drill.move_mistakes == 1 and not drill.hint
+    drill.move("e2", "e4")
+    drill.reply()
+    drill.move("d2", "d4")
+    assert drill.move_mistakes == 1 and not drill.hint
+    assert drill.hints == 0
+
+
+def test_wrong_feedback_and_automatic_hint_render_above_the_board() -> None:
+    drill = Drill(openings[1], "w", introducing=False)
+    drill.move("d2", "d4")
+    first = trainer(drill)
+    assert "Wrong line. Try again." in first
+    assert "wrong-flash-odd" in first
+    assert first.index("board-feedback") < first.index("chessboard")
+
+    drill.move("g1", "f3")
+    second = trainer(drill)
+    assert "Wrong line — play e4." in second
+    assert "wrong-flash-even" in second
+    assert second.count(" hinted") == 2

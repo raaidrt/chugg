@@ -343,6 +343,17 @@ def trainer(drill: Drill) -> str:
         """
     completed = player_move_count(line["moves"], drill.side, drill.ply)
     total = player_move_count(line["moves"], drill.side)
+    message = (
+        "Line complete." if drill.done else drill.message if drill.own_turn else "Chugg is moving…"
+    )
+    feedback_classes = ["feedback", "board-feedback"]
+    if drill.hint:
+        feedback_classes.append("is-hint")
+    if drill.move_mistakes:
+        feedback_classes.append("is-wrong")
+    board_classes = ["board-wrap"]
+    if drill.move_mistakes:
+        board_classes.append("wrong-flash-odd" if drill.mistakes % 2 else "wrong-flash-even")
     promotion = ""
     if drill.promotion:
         options = "".join(
@@ -383,7 +394,6 @@ def trainer(drill: Drill) -> str:
             </div>
         """
     else:
-        message = drill.message if drill.own_turn else "Chugg is moving…"
         hint_button = button(
             icon("Lightbulb", 17) + " Hint",
             "hint",
@@ -392,9 +402,6 @@ def trainer(drill: Drill) -> str:
         )
         actions = f"""
             <div class="drill-actions">
-                <div class="feedback{" is-hint" if drill.hint else ""}" aria-live="polite">
-                    <p>{e(message)}</p>
-                </div>
                 {hint_button}
             </div>
         """
@@ -413,9 +420,14 @@ def trainer(drill: Drill) -> str:
                 {button(icon("List", 20), "moves", "icon-button trainer-moves", label="View moves")}
             </header>
             <section class="training-board-section">
-                <div class="board-wrap">
-                    {chessboard(drill)}
-                    {promotion}
+                <div class="board-stage">
+                    <div class="{" ".join(feedback_classes)}" aria-live="polite">
+                        <p>{e(message)}</p>
+                    </div>
+                    <div class="{" ".join(board_classes)}">
+                        {chessboard(drill)}
+                        {promotion}
+                    </div>
                 </div>
             </section>
             <section class="training-details" aria-label="Drill controls">
