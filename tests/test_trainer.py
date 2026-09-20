@@ -82,13 +82,13 @@ def test_move_covers_drag_and_drop_paths() -> None:
     assert drill.selected is None and drill.mistakes == 0
     drill.move("e2", "e5")
     assert drill.mistakes == drill.move_mistakes == 1
-    assert drill.message == "Wrong line — that move is illegal."
+    assert drill.message == "Wrong line: that move is illegal."
     drill.move("e2", "d2")
     assert drill.selected == "d2" and drill.mistakes == 1
     drill.move("d2", "d4")
     assert drill.mistakes == drill.move_mistakes == 2
     assert drill.hints == 1 and drill.hint
-    assert drill.message == "Wrong line — play e4."
+    assert drill.message == "Wrong line: play e4."
     drill.move("e2", "e4")
     assert drill.ply == 1 and drill.move_mistakes == 0
     assert not drill.hint and drill.message == "Correct."
@@ -126,10 +126,10 @@ def test_hints_errors_selection_and_odd_endings() -> None:
     assert drill.selected is None
     drill.select("e2")
     drill.select("e5")
-    assert drill.mistakes == 1 and drill.message == "Wrong line — that move is illegal."
+    assert drill.mistakes == 1 and drill.message == "Wrong line: that move is illegal."
     drill.select("d2")
     drill.select("d4")
-    assert drill.mistakes == 2 and drill.message == "Wrong line — play e4."
+    assert drill.mistakes == 2 and drill.message == "Wrong line: play e4."
     drill.show_hint()
     drill.show_hint()
     assert drill.hints == 1 and drill.hint
@@ -165,6 +165,6 @@ def test_wrong_feedback_and_automatic_hint_render_above_the_board() -> None:
 
     drill.move("g1", "f3")
     second = trainer(drill)
-    assert "Wrong line — play e4." in second
+    assert "Wrong line: play e4." in second
     assert "wrong-flash-even" in second
     assert second.count(" hinted") == 2

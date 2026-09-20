@@ -96,10 +96,10 @@ class Drill:
                 if not self.hint:
                     self.hints += 1
                     self.hint = True
-                self.message = f"Wrong line — play {self.hint_san}."
+                self.message = f"Wrong line: play {self.hint_san}."
             else:
                 self.message = (
-                    "Wrong line — that move is illegal."
+                    "Wrong line: that move is illegal."
                     if verdict == "illegal"
                     else "Wrong line. Try again."
                 )
