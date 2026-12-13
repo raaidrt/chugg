@@ -310,7 +310,9 @@ def chessboard(drill: Drill) -> str:
     board = drill.board
     destinations = drill.destinations
     last = drill.last_move
-    hint = drill.expected[0] if drill.hint and drill.expected else ""
+    # A hint, or an alternative's "this line plays X", marks the line's move.
+    shown = drill.hint or drill.verdict == "alternative"
+    hint = drill.expected[0] if shown and drill.expected else ""
     interactive = drill.own_turn and not drill.promotion
     squares: list[str] = []
     for ri, rank in enumerate(ranks):
@@ -379,10 +381,12 @@ def trainer(drill: Drill) -> str:
     feedback_classes = ["feedback", "board-feedback"]
     if drill.hint:
         feedback_classes.append("is-hint")
-    if drill.move_mistakes:
+    if drill.verdict == "wrong":
         feedback_classes.append("is-wrong")
+    elif drill.verdict == "alternative":
+        feedback_classes.append("is-alternative")
     board_classes = ["board-wrap"]
-    if drill.move_mistakes:
+    if drill.verdict == "wrong":
         board_classes.append("wrong-flash-odd" if drill.mistakes % 2 else "wrong-flash-even")
     promotion = ""
     if drill.promotion:

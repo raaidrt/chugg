@@ -298,3 +298,86 @@ def test_board_is_cached_and_updated_by_push_and_pop(monkeypatch: pytest.MonkeyP
     setup_drill = Drill(item, "b", introducing=False)
     setup_drill.take_back()
     assert setup_drill.moves == ["d1h5"] and setup_drill.own_turn
+
+
+# Two mates in one: Qd8# (the drilled move) and Ra8#.
+TWO_MATES = "6k1/5ppp/8/8/8/8/5PPP/R2Q2K1 w - - 0 1"
+
+
+def test_mate_in_one_puzzle_accepts_any_mating_move() -> None:
+    item = puzzle(TWO_MATES, [], [["d1d8"]], "w")
+    validate_item(item)
+    for source, destination in [("d1", "d8"), ("a1", "a8")]:
+        drill = Drill(item, "w", introducing=False)
+        drill.move(source, destination)
+        assert drill.done and drill.board.is_checkmate()
+        assert drill.verdict == "correct" and drill.message == "Correct."
+        assert drill.mistakes == drill.hints == 0
+    drill = Drill(item, "w", introducing=False)
+    drill.move("d1", "d7")
+    assert drill.verdict == "wrong" and drill.mistakes == 1 and drill.ply == 0
+    assert "is-wrong" in trainer(drill)
+    # Only puzzles widen acceptance to any mate; an opening keeps to its line.
+    opening: FeedItem = {**item, "kind": "opening"}
+    drill = Drill(opening, "w", introducing=False)
+    drill.move("a1", "a8")
+    assert drill.verdict == "wrong" and drill.mistakes == 1
+
+
+def test_two_accepted_moves_at_one_ply_both_count_without_a_mistake() -> None:
+    # Puzzle: both listed moves are correct and played.
+    solution = [["e2e4", "d2d4"], ["e7e5"], ["g1f3"]]
+    for first in ["e2e4", "d2d4"]:
+        drill = Drill(puzzle(chess.STARTING_FEN, [], solution, "w"), "w", introducing=False)
+        drill.move(first[:2], first[2:4])
+        assert drill.verdict == "correct" and drill.moves == [first]
+        play_through(drill)
+        assert drill.done and drill.mistakes == drill.hints == 0
+        assert drill.moves == [first, "e7e5", "g1f3"]
+
+    # Opening: the line is one move order, so the alternative is acknowledged, unpunished.
+    line = opening_item(
+        {
+            "id": "test-alternative",
+            "familyId": "test",
+            "family": "Test",
+            "name": "Test alternative",
+            "eco": "C50",
+            "moves": ITALIAN,
+            "popularity": 1.0,
+            "description": "",
+        }
+    )
+    line["solution"][0] = ["e2e4", "d2d4"]
+    validate_item(line)
+    drill = Drill(line, "w", introducing=False)
+    drill.move("d2", "d4")
+    assert drill.verdict == "alternative" and drill.ply == 0 and drill.own_turn
+    assert drill.message == "Good move, but this line plays e4."
+    assert drill.mistakes == drill.move_mistakes == drill.hints == 0 and not drill.hint
+    view = trainer(drill)
+    assert "is-alternative" in view and "is-wrong" not in view and "wrong-flash" not in view
+    assert view.count(" hinted") == 2
+    drill.move("e2", "e4")
+    assert drill.verdict == "correct" and drill.ply == 1
+    play_through(drill)
+    assert drill.done and drill.mistakes == drill.hints == 0 and drill.moves == ITALIAN
+
+
+def test_three_verdicts_and_alternatives_that_would_break_the_line() -> None:
+    # After 1. g4 f5, the line's 2. Qh5 is blocked, so g4 cannot be played in its place.
+    item = puzzle(chess.STARTING_FEN, [], [["e2e4", "g2g4"], ["f7f5"], ["d1h5"]], "w")
+    validate_item(item)
+    drill = Drill(item, "w", introducing=False)
+    drill.move("a2", "a3")
+    assert drill.verdict == "wrong" and drill.mistakes == drill.move_mistakes == 1
+    drill.move("g2", "g4")
+    assert drill.verdict == "alternative" and drill.message == "Good move, but this line plays e4."
+    assert drill.mistakes == drill.move_mistakes == 1 and drill.ply == 0
+    assert "is-wrong" not in trainer(drill)
+    drill.move("e2", "e4")
+    assert drill.verdict == "correct" and drill.move_mistakes == 0
+    drill.reply()
+    assert drill.verdict is None
+    drill.take_back()
+    assert drill.verdict is None and drill.ply == 1
