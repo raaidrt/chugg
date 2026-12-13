@@ -1,12 +1,12 @@
 """Chess rules and drill state, independent of DOM, clocks, and storage."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
 import chess
 
-from chugg.models import FeedItem, Side
+from chugg.models import FeedItem, FeedKind, Side
 
 
 def position_at(moves: list[str], ply: int, fen: str = chess.STARTING_FEN) -> chess.Board:
@@ -41,6 +41,64 @@ def check_move(
         return "illegal"
 
 
+# How a legal move is received: the drilled move (or, in a puzzle, an equally good one);
+# a playable move this line doesn't follow, with no penalty; or a mistake.
+Verdict = Literal["correct", "alternative", "wrong"]
+
+
+def mates(board: chess.Board, move: chess.Move) -> bool:
+    """Whether ``move`` checkmates; the board is restored before returning."""
+    board.push(move)
+    try:
+        return board.is_checkmate()
+    finally:
+        board.pop()
+
+
+def line_continues(board: chess.Board, move: chess.Move, rest: Sequence[str]) -> bool:
+    """Whether every move of ``rest`` stays legal after ``move``; the board is restored."""
+    board.push(move)
+    pushed = 1
+    try:
+        for uci in rest:
+            next_move = chess.Move.from_uci(uci)
+            if next_move not in board.legal_moves:
+                return False
+            board.push(next_move)
+            pushed += 1
+        return True
+    finally:
+        for _ in range(pushed):
+            board.pop()
+
+
+def judge(
+    board: chess.Board,
+    move: chess.Move,
+    accepted: list[str],
+    kind: FeedKind,
+    rest: Sequence[str] = (),
+) -> Verdict:
+    """Judge a legal ``move`` at a user ply whose accepted moves are ``accepted``.
+
+    The first accepted move is the drilled one. In an opening, the line is one exact move
+    order, so another listed move is a playable alternative: acknowledged without a
+    penalty, but the user still plays the line's move. In a puzzle every listed move is
+    correct, and so is any checkmate when the drilled move mates; such a move is played
+    only if the rest of the main line (``rest``, the plies after this one) stays legal
+    after it, and is otherwise treated as an alternative.
+    """
+    uci = move.uci()
+    if uci == accepted[0]:
+        return "correct"
+    if kind == "puzzle":
+        main = chess.Move.from_uci(accepted[0])
+        if uci in accepted or (mates(board, main) and mates(board, move)):
+            return "correct" if line_continues(board, move, rest) else "alternative"
+        return "wrong"
+    return "alternative" if uci in accepted else "wrong"
+
+
 def notation(moves: list[str], fen: str = chess.STARTING_FEN) -> str:
     """SAN with move numbers, from any position; a Black first move reads "1... e5"."""
     board = chess.Board(fen)
@@ -72,6 +130,8 @@ class Drill:
     move_mistakes: int = 0
     hint: bool = False
     message: str = "Your move."
+    # The verdict on the user's latest attempt at this ply; None once a move is played.
+    verdict: Verdict | None = None
     promotion: tuple[str, str] | None = None
     introducing: bool = True
     reported: bool = False
@@ -127,6 +187,7 @@ class Drill:
             self.selected = self.promotion = None
             self.move_mistakes = 0
             self.hint = False
+            self.verdict = None
 
     @property
     def destinations(self) -> list[str]:
@@ -139,14 +200,30 @@ class Drill:
     def attempt(self, source: str, destination: str, promotion: str = "") -> None:
         if not self.own_turn:
             return
-        verdict = check_move(self.board, source, destination, self.expected, promotion)
+        legal = check_move(self.board, source, destination, self.expected, promotion)
         self.promotion = None
         self.selected = None
-        if verdict == "correct":
-            self.board.push(chess.Move.from_uci(source + destination + promotion))
+        move = chess.Move.from_uci(source + destination + promotion) if legal != "illegal" else None
+        verdict = (
+            "wrong"
+            if move is None
+            else judge(
+                self.board,
+                move,
+                self.expected,
+                self.item["kind"],
+                [moves[0] for moves in self.item["solution"][self.ply + 1 :]],
+            )
+        )
+        self.verdict = verdict
+        if move is not None and verdict == "correct":
+            self.board.push(move)
             self.move_mistakes = 0
             self.hint = False
             self.message = "Correct."
+        elif verdict == "alternative":
+            # Playable, just not this line: no mistake, and the user plays the line's move.
+            self.message = f"Good move, but this line plays {self.hint_san}."
         else:
             self.mistakes += 1
             self.move_mistakes += 1
@@ -158,7 +235,7 @@ class Drill:
             else:
                 self.message = (
                     "Wrong line: that move is illegal."
-                    if verdict == "illegal"
+                    if move is None
                     else "Wrong line. Try again."
                 )
 
@@ -223,3 +300,4 @@ class Drill:
         if not self.introducing and not self.done and not self.own_turn:
             self.board.push_uci(self.expected[0])
             self.message = "Your move."
+            self.verdict = None

@@ -50,6 +50,7 @@ The service worker precaches the entire distribution, including Python and its s
 - Rejection sampling that retires a line after two draws from a side, counting White and Black separately, plus a home-screen count of the drills left and a **Reset history** button. Library picks are yours, not draws, so they never retire a line.
 - TWIC tournament issues 1600–1603 reference counts; tournament-sample frequencies, not online rapid population estimates.
 - Random White/Black assignment for each new drill (unless the side filter picks one), one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
+- Three move verdicts: **Correct** for the drilled move; **Good move, but this line plays X** for another accepted move in an opening (no mistake counted; play X to continue the line); and **Wrong**, which counts a mistake and shows a hint after two tries. A puzzle accepts every listed move, and any checkmate where the drilled move mates.
 - Device-only per-side progress, version 1 JSON export/import, persistent-storage requests, and Safari/Android installation guidance.
 - Original Maestro pieces, interface icons, colors, responsive styling, dialogs, and install icons.
 

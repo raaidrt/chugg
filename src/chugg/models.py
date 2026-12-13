@@ -27,8 +27,9 @@ class FeedItem(TypedDict):
 
     The board starts at ``fen``; ``setup`` is auto-played before anyone is asked to move;
     then ``solution`` lists every remaining ply in order, the user's and the opponent's
-    alternating. At the user's plies any listed move is accepted; at the opponent's the
-    first is played. ``side`` is fixed when the content has one (puzzles), or ``None``
+    alternating. At the user's plies the first listed move is the drilled one and the
+    others are accepted without a mistake (see ``trainer.judge``); at the opponent's the
+    first is played. A puzzle also accepts any checkmate where the drilled move mates. ``side`` is fixed when the content has one (puzzles), or ``None``
     when the sampler chooses it (openings). ``id`` is the stable key progress and the
     sampling history use; for openings it is the catalog line ID.
     """
