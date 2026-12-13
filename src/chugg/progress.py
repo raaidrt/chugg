@@ -1,4 +1,4 @@
-"""Version 1 backup validation and pure, conservative progress transformations."""
+"""Backup validation (versions 1 and 2) and pure, conservative progress transformations."""
 
 import json
 import re
@@ -6,11 +6,26 @@ from time import time
 from typing import NoReturn, TypeGuard, cast
 
 from chugg.models import Backup, DrillResult, LineProgress, Preferences
+from chugg.schedule import BOX_INTERVALS, MAX_BOX, due_at, legacy_box, next_box
 
 MAX_BACKUP_BYTES = 2 * 1024 * 1024
 MAX_RECORDS = 10_000
 MAX_COUNT = 1_000_000_000
 DEFAULT_PREFERENCES: Preferences = {"side": "w", "familyId": "all"}
+BACKUP_VERSION = 2
+# Version 1 records carry only these keys; version 2 adds the schedule.
+LEGACY_KEYS = frozenset(
+    {
+        "lineId",
+        "side",
+        "completions",
+        "cleanCompletions",
+        "lastCompletedAt",
+        "lastMistakes",
+        "lastHints",
+    }
+)
+RECORD_KEYS = LEGACY_KEYS | {"box", "dueAt"}
 
 
 def now_ms() -> int:
@@ -54,17 +69,27 @@ def validate_preferences(value: object) -> Preferences:
     return cast(Preferences, value)
 
 
-def validate_progress(value: object) -> LineProgress:
-    keys = {
-        "lineId",
-        "side",
-        "completions",
-        "cleanCompletions",
-        "lastCompletedAt",
-        "lastMistakes",
-        "lastHints",
-    }
-    if not mapping(value) or set(value) != keys:
+def latest_due(value: object) -> TypeGuard[int]:
+    # A due date lies at most one full interval past the timestamp allowance.
+    return integer(value, now_ms() + 86_400_000 + BOX_INTERVALS[-1])
+
+
+def with_schedule(record: LineProgress) -> LineProgress:
+    """A record's schedule, derived from its last attempt if it predates scheduling.
+
+    Database version 1 records (and version 1 backups) have no box or due date: a last
+    attempt with a mistake or hint puts the drill in box 0, due at once; a clean one puts it
+    in box 1. An unreadable stored schedule is derived the same way rather than trusted.
+    """
+    stored = cast(dict[str, object], record)
+    if integer(stored.get("box"), MAX_BOX) and latest_due(stored.get("dueAt")):
+        return {**record, "box": int(record["box"]), "dueAt": int(record["dueAt"])}
+    box = legacy_box(record["lastMistakes"], record["lastHints"])
+    return {**record, "box": box, "dueAt": due_at(box, record["lastCompletedAt"])}
+
+
+def validate_progress(value: object, version: int = BACKUP_VERSION) -> LineProgress:
+    if not mapping(value) or frozenset(value) != (LEGACY_KEYS if version == 1 else RECORD_KEYS):
         raise ValueError("Invalid progress record in backup.")
     if (
         not valid_id(value["lineId"])
@@ -76,11 +101,12 @@ def validate_progress(value: object) -> LineProgress:
         or not timestamp(value["lastCompletedAt"])
         or not integer(value["lastMistakes"])
         or not integer(value["lastHints"])
+        or (version != 1 and (not integer(value["box"], MAX_BOX) or not latest_due(value["dueAt"])))
     ):
         raise ValueError("Invalid progress record in backup.")
     record = cast(LineProgress, value)
     # JavaScript treats 1 and 1.0 identically; normalize integral JSON numbers for Python UI text.
-    return {
+    normalized: LineProgress = {
         **record,
         "completions": int(record["completions"]),
         "cleanCompletions": int(record["cleanCompletions"]),
@@ -88,6 +114,8 @@ def validate_progress(value: object) -> LineProgress:
         "lastMistakes": int(record["lastMistakes"]),
         "lastHints": int(record["lastHints"]),
     }
+    # Version 1 records derive their schedule; version 2 ones are normalized the same way.
+    return with_schedule(normalized)
 
 
 def reject_constant(value: str) -> NoReturn:
@@ -106,14 +134,15 @@ def parse_backup(text: str) -> Backup:
         or set(parsed) != {"app", "version", "exportedAt", "preferences", "progress"}
         or parsed["app"] != "chugg"
         or isinstance(parsed["version"], bool)
-        or parsed["version"] != 1
+        or parsed["version"] not in (1, BACKUP_VERSION)
         or not timestamp(parsed["exportedAt"])
         or not isinstance(parsed["progress"], list)
         or len(cast(list[object], parsed["progress"])) > MAX_RECORDS
     ):
-        raise ValueError("This is not a supported Chugg backup (version 1).")
+        raise ValueError("This is not a supported Chugg backup (version 1 or 2).")
     prefs = validate_preferences(parsed["preferences"])
-    records = [validate_progress(row) for row in cast(list[object], parsed["progress"])]
+    version = int(cast(int, parsed["version"]))
+    records = [validate_progress(row, version) for row in cast(list[object], parsed["progress"])]
     seen: set[tuple[str, str]] = set()
     for row in records:
         key = row["lineId"], row["side"]
@@ -122,9 +151,10 @@ def parse_backup(text: str) -> Backup:
                 "This backup contains duplicate progress records. Nothing was imported."
             )
         seen.add(key)
+    # Version 1 backups are upgraded on the way in, so callers only ever see version 2.
     return {
         "app": "chugg",
-        "version": 1,
+        "version": 2,
         "exportedAt": int(parsed["exportedAt"]),
         "preferences": prefs,
         "progress": records,
@@ -140,27 +170,32 @@ def record_result(result: DrillResult, previous: LineProgress | None) -> LinePro
         or not timestamp(result["completedAt"])
     ):
         raise ValueError("Invalid drill result.")
-    latest = not previous or result["completedAt"] >= previous["lastCompletedAt"]
+    previous = with_schedule(previous) if previous else None
+    completions = min(MAX_COUNT, (previous["completions"] if previous else 0) + 1)
+    clean = min(
+        MAX_COUNT,
+        (previous["cleanCompletions"] if previous else 0)
+        + int(result["mistakes"] == 0 and result["hints"] == 0),
+    )
+    if previous and result["completedAt"] < previous["lastCompletedAt"]:
+        # An attempt older than the saved one (a clock change) only adds to the counters.
+        return {**previous, "completions": completions, "cleanCompletions": clean}
+    box = next_box(previous["box"] if previous else 0, result["mistakes"], result["hints"])
     return {
         "lineId": result["lineId"],
         "side": result["side"],
-        "completions": min(MAX_COUNT, (previous["completions"] if previous else 0) + 1),
-        "cleanCompletions": min(
-            MAX_COUNT,
-            (previous["cleanCompletions"] if previous else 0)
-            + int(result["mistakes"] == 0 and result["hints"] == 0),
-        ),
-        "lastCompletedAt": result["completedAt"]
-        if latest
-        else cast(LineProgress, previous)["lastCompletedAt"],
-        "lastMistakes": result["mistakes"]
-        if latest
-        else cast(LineProgress, previous)["lastMistakes"],
-        "lastHints": result["hints"] if latest else cast(LineProgress, previous)["lastHints"],
+        "completions": completions,
+        "cleanCompletions": clean,
+        "lastCompletedAt": result["completedAt"],
+        "lastMistakes": result["mistakes"],
+        "lastHints": result["hints"],
+        "box": box,
+        "dueAt": due_at(box, result["completedAt"]),
     }
 
 
 def merge_progress(local: LineProgress | None, incoming: LineProgress) -> LineProgress:
+    # The latest attempt supplies its details and the schedule that attempt produced.
     latest = (
         local if local and local["lastCompletedAt"] >= incoming["lastCompletedAt"] else incoming
     )

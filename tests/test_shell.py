@@ -1,17 +1,14 @@
-import asyncio
 import json
-from collections.abc import Callable
 from typing import cast
 
 import chess
 import pytest
+from fakes import FakeHost, start
 
 from chugg import shell
-from chugg.app import App
-from chugg.browser import Proxy as HostProxy
 from chugg.catalog import openings
 from chugg.models import OpeningLine, Side
-from chugg.sampling import EXPLORATION_MIN, SIDES, sample_key
+from chugg.sampling import EXPLORATION_MIN, SIDES
 from chugg.trainer import Drill, position_at
 from chugg.views import PIECES, trainer
 
@@ -49,7 +46,7 @@ def test_lines_with_a_possible_promotion_are_left_to_python() -> None:
         "description": "",
     }
     assert shell.item(line) is None
-    assert shell.prepared(line, "w", EXPLORATION_MIN, TOTAL)["item"] is None
+    assert shell.prepared(line, "w", EXPLORATION_MIN, 0, TOTAL)["item"] is None
     first = shell.static("release", [line, *openings[:1]], EXPLORATION_MIN, TOTAL)["item"]
     assert first and first["line"]["id"] == openings[0]["id"]
 
@@ -89,6 +86,7 @@ def test_parse_rejects_malformed_state() -> None:
     assert state == {
         "drawn": None,
         "drill": None,
+        "results": [],
         "exploration": None,
         "queue": [["menu", ""]],
         "delay": None,
@@ -151,75 +149,6 @@ def test_adopt_continues_the_shell_drill() -> None:
     assert shell.adopt(shell_state(None), line, "w") is None
 
 
-class Proxy:
-    def __init__(self, callback: Callable[..., object]) -> None:
-        self.callback = callback
-
-    def __call__(self, *args: object) -> object:
-        return self.callback(*args)
-
-    def destroy(self) -> None:
-        pass
-
-
-class FakeHost:
-    def __init__(self, claim: str) -> None:
-        self.claimed = claim
-        self.stored: dict[str, object] = {"progress": [], "preferences": None, "sampled": {}}
-        self.markup = ""
-        self.prepared: list[shell.Prepared] = []
-        self.bound = False
-
-    def render(self, markup: str, focus: str) -> None:
-        self.markup = markup
-
-    def bind(self, callback: HostProxy) -> None:
-        self.bound = True
-
-    async def snapshot(self) -> str:
-        return json.dumps(self.stored)
-
-    async def transact(self, callback: HostProxy) -> str:
-        result = cast(str, cast(Proxy, callback)(json.dumps(self.stored)))
-        self.stored = json.loads(result)
-        return result
-
-    def download(self, contents: str, filename: str) -> None:
-        pass
-
-    async def persist(self) -> bool:
-        return False
-
-    def environment(self) -> str:
-        return json.dumps({"standalone": False, "android": False, "online": True})
-
-    def date(self, timestamp: int) -> str:
-        return ""
-
-    def scroll(self) -> None:
-        pass
-
-    async def update(self) -> None:
-        pass
-
-    def claim(self) -> str:
-        claimed, self.claimed = self.claimed, "null"
-        return claimed
-
-    def prepare(self, data: str) -> None:
-        self.prepared.append(json.loads(data))
-
-
-def start(host: FakeHost) -> App:
-    async def main() -> App:
-        app = App(host, Proxy)
-        await app.initialize()
-        await asyncio.gather(*app.tasks)
-        return app
-
-    return asyncio.run(main())
-
-
 @pytest.mark.parametrize("side", ["w", "b"])
 def test_python_takes_over_the_shell_drill_and_counts_its_draw(side: Side) -> None:
     line = openings[0]
@@ -251,8 +180,9 @@ def test_python_takes_over_the_shell_drill_and_counts_its_draw(side: Side) -> No
     assert trainer(expected) in host.markup
     # The queued menu tap is answered once Python is live.
     assert app.dialog == "menu"
-    assert host.stored["sampled"] == {sample_key(line["id"], side): 1}
+    # The draw goes on the cooldown; an unfinished drill saves no result yet.
     assert host.stored["recent"] == [line["id"]]
+    assert host.stored["progress"] == []
     # The next visit's drill was drawn from the updated history.
     prepared = host.prepared[-1]
     assert prepared["item"] and prepared["item"]["side"] in SIDES
@@ -264,5 +194,5 @@ def test_without_a_shell_python_starts_on_the_home_screen() -> None:
     host = FakeHost("null")
     app = start(host)
     assert host.bound and app.drill is None and app.ready
-    assert shell.home(EXPLORATION_MIN, TOTAL) in host.markup
+    assert shell.home(EXPLORATION_MIN, 0, TOTAL) in host.markup
     assert len(host.prepared) == 1

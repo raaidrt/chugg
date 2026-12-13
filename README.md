@@ -33,7 +33,7 @@ uv run chugg preview
 [Pyodide 314.0.6](https://pyodide.org/en/stable/usage/downloading-and-deploying.html) runs CPython 3.14 directly in the browser. The static distribution bundles the interpreter, standard library, application source, python-chess, catalog, icons, and original CSS. All practice and progress processing happens on the device. There are no runtime third-party requests.
 
 - `src/chugg/models.py`: typed domain and version 1 backup schemas.
-- `trainer.py`, `sampling.py`, `progress.py`: chess/drill state, weighted selection, and backup validation/merging; independent of browser APIs.
+- `trainer.py`, `sampling.py`, `schedule.py`, `progress.py`: chess/drill state, the endless feed (spaced-repetition reviews mixed with weighted new drills), the Leitner boxes, and backup validation/merging; independent of browser APIs. The feed sees only an id, a family, a weight, and sides per item, plus a schedule keyed by `[itemId, side]`.
 - `app.py`, `views.py`, `dialogs.py`: Python controller and HTML presentation using the existing design and copy.
 - `browser.py`, `storage.py`: typed browser boundary and atomic IndexedDB repository.
 - `web/host.js`: browser primitives for DOM events, transactions, downloads, and service-worker registration. `web/bootstrap.js` loads Python; `web/sw.js` implements the browser-required service worker. These small platform adapters contain no chess, sampling, backup-validation, or UI-rendering rules.
@@ -47,8 +47,8 @@ The service worker precaches the entire distribution, including Python and its s
 **Decision ([#3](https://github.com/raaidrt/chugg/issues/3)): keep Pyodide, and play the first drill before Python boots.** The interpreter still downloads on a first visit, but in the background, while the first board is already on screen and playable.
 
 - **Why not move the chess logic to JavaScript?** Every rule, the sampler, storage validation, and all views are Python with golden tests against the former app. A JavaScript rewrite would replace most of the app to fix one moment of it. Option 2 fixes that moment and leaves everything else where it is.
-- **How it works.** `index.html` already contains the ready home screen and, inlined as JSON (about 14 KiB gzipped), one drill: each ply's board, its legal moves, and the expected move's SAN, all computed by `shell.py` with python-chess at build time. `web/shell.js` (no dependencies) enables **Start**, plays that drill with the same markup as `views.trainer`, and queues anything it can't do yet (menus, the library, the next draw). Once Python has booted and read device storage, it claims the shell's state, rebuilds the same `Drill` (moves, selection, mistakes, hints), counts the draw exactly as if it had made it, then renders. The DOM morph finds nothing to change, so the handoff is invisible. The last tap the shell couldn't handle is replayed then.
-- **Which drill.** A first visit gets the line a fresh sampler is likeliest to draw (the most popular one) with a random side. After that, whenever the history changes, Python draws the *next* visit's first drill with the real sampler (popularity, variety slider, retirement, and cooldown all apply) and saves it, with the home screen, in `localStorage`. Lines where a promotion is possible are left to Python, since the shell has no promotion picker; no catalog line has one today.
+- **How it works.** `index.html` already contains the ready home screen and, inlined as JSON (about 14 KiB gzipped), one drill: each ply's board, its legal moves, and the expected move's SAN, all computed by `shell.py` with python-chess at build time. `web/shell.js` (no dependencies) enables **Start**, plays that drill with the same markup as `views.trainer`, and queues anything it can't do yet (menus, the library, the next draw). Once Python has booted and read device storage, it claims the shell's state, rebuilds the same `Drill` (moves, selection, mistakes, hints), puts the line on the cooldown exactly as if it had drawn it, saves every run the shell played to the end (with its schedule), then renders. The DOM morph finds nothing to change, so the handoff is invisible. The last tap the shell couldn't handle is replayed then.
+- **Which drill.** A first visit gets the line a fresh scheduler is likeliest to draw (the most popular one) with a random side. After that, whenever progress or the cooldown changes, Python draws the *next* visit's first drill with the real scheduler (due reviews, popularity, the variety slider, and the cooldown all apply) and saves it, with the home screen, in `localStorage`. Lines where a promotion is possible are left to Python, since the shell has no promotion picker; no catalog line has one today.
 - **What it costs.** The first visit still downloads the whole runtime, so data use is unchanged, and python-chess's GPL-3.0-or-later still ships. The shell duplicates the trainer's markup and its message rules; `tests/test_shell.py` checks the pre-computed data against Python's rules, and `scripts/first-board-timing.cjs` checks that the handoff leaves the board unchanged.
 - **Service worker.** A first install no longer reloads the page when the worker takes control, which used to end a drill in progress; only an update does.
 
@@ -67,14 +67,14 @@ Without CPU throttling (one run each), the first board appears at 18.3 s → 1.6
 ## What is included
 
 - The same 45 exact named opening lines across 13 families, with stable IDs and curated Lichess CC0 names/move orders.
-- Popularity-weighted line selection, exponent 0.7, an adjustable 5%–100% exploration share, and recent-line cooldown. The slider position and the cooldown are saved on the device and survive reloads.
-- Rejection sampling that retires a line after two draws from a side, counting White and Black separately, plus a home-screen count of the drills left and a **Reset history** button. Library picks are yours, not draws, so they never retire a line.
+- An endless feed scheduled by spaced repetition. Each `[lineId, side]` drill has a Leitner box (0–7): a clean run moves it up a box (due again in 10 min, 1 h, 1 d, 3 d, 1 w, 3 w, 2 mo), and a mistake or hint drops it to box 0, due at once, so it returns within a few drills. While reviews are due, about 70% of picks are reviews (lowest box first) and 30% new drills; with nothing due and nothing new, the drill closest to due is reviewed early. The home screen shows how many reviews are due and how many drills are new.
+- New drills keep the popularity weighting, exponent 0.7, with an adjustable 5%–100% exploration share. A recent-line cooldown and a rule against the same opening family back to back keep the feed varied; both give way rather than leave nothing to pick. The slider position and the cooldown are saved on the device and survive reloads.
 - TWIC tournament issues 1600–1603 reference counts; tournament-sample frequencies, not online rapid population estimates.
 - Random White/Black assignment for each new drill, one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
-- Device-only per-side progress, version 1 JSON export/import, persistent-storage requests, and Safari/Android installation guidance.
+- Device-only per-side progress and schedule, version 2 JSON export/import (version 1 backups still import), persistent-storage requests, and Safari/Android installation guidance.
 - Original Maestro pieces, interface icons, colors, responsive styling, dialogs, and install icons.
 
-The IndexedDB database remains `chugg`, version 1, with the same compound keys. Existing progress and old backups remain compatible at the same origin. Import uses snapshot maxima and never double-counts repeated imports. Updates wait for **Update Chugg** outside a drill. See [storage details](docs/STORAGE.md).
+The IndexedDB database is `chugg`, version 2, with the same compound keys. Version 1 data upgrades in place: records keep their keys and derive a schedule from their last attempt. Existing progress and old backups remain compatible at the same origin. Import uses snapshot maxima and never double-counts repeated imports. Updates wait for **Update Chugg** outside a drill. See [storage details](docs/STORAGE.md).
 
 ## Verification
 
@@ -87,7 +87,7 @@ uv run scripts/browser-tests.py
 # Open http://127.0.0.1:4182/
 ```
 
-This dedicated test origin is disposable: the harness resets its `chugg` database. It verifies concurrent writes, original backups, idempotent merging, atomic rollback, sampling-history tallies and resets, and unavailable storage. Keep it separate from a personal practice origin. See [verification results](docs/VERIFICATION.md).
+This dedicated test origin is disposable: the harness resets its `chugg` database. It verifies concurrent writes, original backups, idempotent merging, atomic rollback, schedule persistence in IndexedDB and backups, the version 1 to 2 database upgrade, and unavailable storage. Keep it separate from a personal practice origin. See [verification results](docs/VERIFICATION.md).
 
 ## Deploy to GitHub Pages
 

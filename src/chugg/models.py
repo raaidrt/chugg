@@ -32,12 +32,16 @@ class LineProgress(TypedDict):
     lastCompletedAt: int
     lastMistakes: int
     lastHints: int
+    # The spaced-repetition schedule (database and backup version 2): a Leitner box and
+    # when the drill is next due, in milliseconds since the epoch.
+    box: int
+    dueAt: int
 
 
 class Preferences(TypedDict):
     """Reserved for backup compatibility; the app does not read these yet.
 
-    The version 1 backup format requires this object, so it is still validated, stored,
+    Every backup version requires this object, so it is still validated, stored,
     exported, and merged on import. Sampling uses every family, and the side is random.
     """
 
@@ -47,7 +51,8 @@ class Preferences(TypedDict):
 
 class Backup(TypedDict):
     app: Literal["chugg"]
-    version: Literal[1]
+    # Version 1 backups predate the schedule; parsing upgrades them, so this is always 2.
+    version: Literal[2]
     exportedAt: int
     preferences: Preferences
     progress: list[LineProgress]

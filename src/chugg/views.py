@@ -10,7 +10,7 @@ import chess
 
 from chugg.catalog import openings
 from chugg.models import LineProgress
-from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN, SIDES
+from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN
 from chugg.trainer import Drill, notation, player_move_count
 from chugg.ui_types import ButtonAction
 
@@ -54,26 +54,25 @@ def button(
     return f"<button {' '.join(attributes)}>{content}</button>"
 
 
-def home(ready: bool, exploration: float, remaining: int) -> str:
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def feed_summary(due: int, new: int) -> str:
+    """What the endless feed holds next: due reviews, unseen drills, or neither."""
+    if due and new:
+        return f"{plural(due, 'review')} due and {plural(new, 'new drill')} to come."
+    if due:
+        return f"{plural(due, 'review')} due."
+    if new:
+        return f"{plural(new, 'new drill')} to come."
+    return "You’re all caught up. Chugg will review the drills closest to due."
+
+
+def home(ready: bool, exploration: float, due: int, new: int) -> str:
+    """The home screen. Each opening is a separate drill from each side, counted that way."""
     percent = round((exploration - EXPLORATION_MIN) / (EXPLORATION_MAX - EXPLORATION_MIN) * 100)
-    # Each opening is a separate drill from each side, and is counted that way.
-    total = len(openings) * len(SIDES)
-    status = (
-        "Every opening has had its turn from both sides. Reset to see them again."
-        if not remaining
-        else f"All {total} drills can still come up."
-        if remaining == total
-        else f"{remaining} of {total} drills left to come up."
-    )
-    start = button(
-        "Start", "start", "primary-button start-button", disabled=not ready or not remaining
-    )
-    reset = button(
-        icon("RotateCcw", 15) + " Reset history",
-        "reset-history",
-        "text-button reset-button",
-        disabled=not ready or remaining == total,
-    )
+    start = button("Start", "start", "primary-button start-button", disabled=not ready)
     return f"""
         <main class="home-page">
             {button(icon("Menu", 22), "menu", "icon-button home-menu", label="Open menu")}
@@ -98,8 +97,7 @@ def home(ready: bool, exploration: float, remaining: int) -> str:
                     </div>
                 </div>
                 <div class="history-control">
-                    <p class="history-status" aria-live="polite">{status}</p>
-                    {reset}
+                    <p class="history-status" aria-live="polite">{feed_summary(due, new)}</p>
                 </div>
             </div>
         </main>

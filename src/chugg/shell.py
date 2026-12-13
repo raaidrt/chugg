@@ -14,11 +14,14 @@ import chess
 
 from chugg import views
 from chugg.models import OpeningLine, Side
+from chugg.progress import now_ms
 from chugg.sampling import SIDES
 from chugg.trainer import Drill
 
 # Bump when the item layout or the shell's state format changes.
 FORMAT = 1
+# At most this many completed runs are taken from the shell (each replay adds one).
+MAX_RESULTS = 50
 # The board-only icons the trainer view uses, at the sizes it renders them.
 ICON_SIZES = {"X": 20, "List": 20, "Lightbulb": 17, "RotateCcw": 16, "ArrowRight": 18}
 
@@ -70,9 +73,19 @@ class ShellDrill(TypedDict):
     introducing: bool
 
 
+class ShellResult(TypedDict):
+    """A run of the drawn drill the shell saw through to the end, for Python to save."""
+
+    mistakes: int
+    hints: int
+    completedAt: int
+
+
 class ShellState(TypedDict):
     drawn: Drawn | None
     drill: ShellDrill | None
+    # Completed runs of the drawn drill (a replay adds another), oldest first.
+    results: list[ShellResult]
     exploration: NotRequired[str | None]
     queue: list[list[str]]
     # Seconds left on the shell's pending intro or reply timer.
@@ -114,24 +127,24 @@ def item(line: OpeningLine, side: Side | None = None) -> Item | None:
     }
 
 
-def home(exploration: float, remaining: int, *, ready: bool = True) -> str:
+def home(exploration: float, due: int, new: int, *, ready: bool = True) -> str:
     """The home screen, exactly as ``App.render`` draws it with no notices."""
     return (
         '<div class="app-shell" data-training="false">'
-        + views.home(ready, exploration, remaining)
+        + views.home(ready, exploration, due, new)
         + '<div class="update-notice"></div></div>'
     )
 
 
-def prepared(line: OpeningLine | None, side: Side, exploration: float, remaining: int) -> Prepared:
-    """The next visit's first drill, drawn now by the real sampler, and its home screen."""
-    return {"item": item(line, side) if line else None, "home": home(exploration, remaining)}
+def prepared(
+    line: OpeningLine | None, side: Side, exploration: float, due: int, new: int
+) -> Prepared:
+    """The next visit's first drill, drawn now by the real scheduler, and its home screen."""
+    return {"item": item(line, side) if line else None, "home": home(exploration, due, new)}
 
 
-def static(
-    release: str, lines: Sequence[OpeningLine], exploration: float, remaining: int
-) -> Static:
-    """The first visit's data: the line a fresh sampler is most likely to draw."""
+def static(release: str, lines: Sequence[OpeningLine], exploration: float, new: int) -> Static:
+    """The first visit's data: the line a fresh scheduler is most likely to draw."""
     first = next(
         (
             found
@@ -144,7 +157,7 @@ def static(
         "format": FORMAT,
         "release": release,
         "item": first,
-        "home": home(exploration, remaining),
+        "home": home(exploration, 0, new),
         "pieces": views.PIECES,
         "icons": {name: views.icon(name, size) for name, size in ICON_SIZES.items()},
     }
@@ -160,6 +173,33 @@ def count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10_000:
         return value
     return None
+
+
+def timestamp(value: object) -> int | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value == int(value)
+        and 0 < value <= now_ms() + 86_400_000
+    ):
+        return int(value)
+    return None
+
+
+def results(value: object) -> list[ShellResult]:
+    """The shell's completed runs; any malformed one is dropped rather than saved."""
+    if not isinstance(value, list):
+        return []
+    runs: list[ShellResult] = []
+    for entry in cast(list[object], value)[:MAX_RESULTS]:
+        if not isinstance(entry, dict):
+            continue
+        run = cast(dict[str, object], entry)
+        mistakes, hints = count(run.get("mistakes")), count(run.get("hints"))
+        at = timestamp(run.get("completedAt"))
+        if mistakes is not None and hints is not None and at is not None:
+            runs.append({"mistakes": mistakes, "hints": hints, "completedAt": at})
+    return runs
 
 
 def parse(text: str) -> ShellState | None:
@@ -186,6 +226,7 @@ def parse(text: str) -> ShellState | None:
     return {
         "drawn": cast(Drawn, state["drawn"]) if isinstance(state.get("drawn"), dict) else None,
         "drill": cast(ShellDrill, state["drill"]) if isinstance(state.get("drill"), dict) else None,
+        "results": results(state.get("results")),
         "exploration": exploration if isinstance(exploration, str) else None,
         "queue": pairs,
         "delay": float(delay)
