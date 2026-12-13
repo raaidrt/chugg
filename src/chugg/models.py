@@ -3,6 +3,8 @@
 from typing import Literal, TypedDict
 
 Side = Literal["w", "b"]
+# The feed's side filter: "any" keeps the random White/Black assignment.
+SideFilter = Literal["any", "w", "b"]
 
 
 class OpeningLine(TypedDict):
@@ -37,6 +39,14 @@ class LineProgress(TypedDict):
 class Preferences(TypedDict):
     side: Side
     familyId: str
+
+
+class FeedSettings(TypedDict):
+    """Device-local feed state; like the sampling tally, it is not part of backups."""
+
+    exploration: float
+    recentIds: list[str]
+    side: SideFilter
 
 
 class Backup(TypedDict):

@@ -38,7 +38,9 @@ def sampling() -> str:
         home screen shows how many drills are left and resets the history. Lines you start from the
         library are your own pick and never count toward that.</p>
       <p>White or Black is chosen at random for each new drill, unless only one side of that line
-        is left to practice.</p>
+        is left to practice. The filters on the home screen limit the feed to one opening family
+        or one side. Chugg remembers the filters, the slider, and recently shown lines on this
+        device.</p>
       <a class="device-dialog-help" href="credits.html">Catalog sources and credits {icon("ArrowRight", 14)}</a>
       <div class="device-dialog-section">{button("Got it " + icon("Check", 17), "close", "primary-button full-width")}</div>"""
 

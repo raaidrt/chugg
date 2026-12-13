@@ -44,10 +44,11 @@ The service worker precaches the entire distribution, including Python and its s
 ## What is included
 
 - The same 45 exact named opening lines across 13 families, with stable IDs and curated Lichess CC0 names/move orders.
-- Popularity-weighted line selection, exponent 0.7, an adjustable 5%–100% exploration share, and recent-line cooldown.
+- Popularity-weighted line selection, exponent 0.7, an adjustable 5%–100% exploration share, and a five-line recent cooldown, all saved on the device across reloads.
+- Home-screen feed filters for an opening family and a side (either, White, or Black), also saved on the device.
 - Rejection sampling that retires a line after two draws from a side, counting White and Black separately, plus a home-screen count of the drills left and a **Reset history** button. Library picks are yours, not draws, so they never retire a line.
 - TWIC tournament issues 1600–1603 reference counts; tournament-sample frequencies, not online rapid population estimates.
-- Random White/Black assignment for each new drill, one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
+- Random White/Black assignment for each new drill unless a side is chosen, one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
 - Device-only per-side progress, version 1 JSON export/import, persistent-storage requests, and Safari/Android installation guidance.
 - Original Maestro pieces, interface icons, colors, responsive styling, dialogs, and install icons.
 

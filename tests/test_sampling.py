@@ -8,18 +8,24 @@ from chugg.catalog import openings
 from chugg.models import OpeningLine
 from chugg.progress import MAX_COUNT
 from chugg.sampling import (
+    DEFAULT_FEED,
     EXPLORATION_MAX,
     EXPLORATION_MIN,
+    RECENT_LIMIT,
     SAMPLE_LIMIT,
     SIDES,
     available_lines,
     available_sides,
     count_sample,
+    feed_sides,
+    filter_family,
     remaining_draws,
+    remember_recent,
     sample_available_side,
     sample_key,
     sample_opening,
     sample_side,
+    validate_feed,
     validate_samples,
 )
 
@@ -379,3 +385,57 @@ def test_remaining_draws_counts_openings_and_sides() -> None:
     assert remaining_draws(lines, spent("a", "b")) == 0
     # Unknown ids belong to other catalogs and must not retire anything.
     assert remaining_draws(lines, spent("gone")) == 4
+
+
+def test_feed_settings_are_sanitized_field_by_field() -> None:
+    assert validate_feed(None) == DEFAULT_FEED
+    assert validate_feed({"exploration": 0.6, "recentIds": ["a", "b"], "side": "b"}) == {
+        "exploration": 0.6,
+        "recentIds": ["a", "b"],
+        "side": "b",
+    }
+    # Out-of-range values clamp; malformed fields fall back without discarding the rest.
+    assert validate_feed({"exploration": 7, "recentIds": "a", "side": "w"}) == {
+        "exploration": EXPLORATION_MAX,
+        "recentIds": [],
+        "side": "w",
+    }
+    for bad in (True, float("nan"), "0.5", None):
+        assert validate_feed({"exploration": bad})["exploration"] == EXPLORATION_MIN
+    assert validate_feed({"side": "white"})["side"] == "any"
+    stored = validate_feed({"recentIds": ["ok", "", 3, "bad id", *map(str, range(9))]})
+    assert stored["recentIds"] == ["ok", "0", "1", "2", "3"]
+
+
+def test_recent_lines_keep_the_newest_without_duplicates() -> None:
+    recent: list[str] = []
+    for identifier in ("a", "b", "a", "c", "d", "e", "f"):
+        recent = remember_recent(identifier, recent)
+    assert recent == ["f", "e", "d", "c", "a"]
+    assert len(recent) == RECENT_LIMIT
+
+
+def test_side_filter_restricts_draws_and_remaining_count() -> None:
+    lines = [line("a", "x", 100), line("b", "y", 1)]
+    assert feed_sides("any") == SIDES
+    assert feed_sides("b") == ("b",)
+    assert remaining_draws(lines, sides=("b",)) == 2
+    # Black is spent for "a", so a Black-only feed only has "b" left even though
+    # White is still open for "a".
+    black_spent = {sample_key("a", "b"): SAMPLE_LIMIT}
+    for draw in (0.0, 0.5, 0.999):
+        assert (
+            sample_opening(lines, sampled=black_spent, sides=("b",), rng=lambda: draw) == lines[1]
+        )
+    assert sample_opening(lines, sampled=black_spent, rng=lambda: 0) == lines[0]
+    assert sample_available_side("a", black_spent) == "w"
+    assert sample_available_side("b", {}, sides=("b",)) == "b"
+    assert remaining_draws(lines, black_spent, ("b",)) == 1
+    assert sample_opening(lines, sampled=spent("a", "b"), sides=("w",)) is None
+
+
+def test_family_filter_keeps_one_family_or_everything() -> None:
+    lines = [line("a", "x", 1), line("b", "y", 1), line("c", "x", 1)]
+    assert filter_family(lines, "x") == [lines[0], lines[2]]
+    assert filter_family(lines, "all") == lines
+    assert filter_family(lines, "") == lines

@@ -6,7 +6,8 @@ from collections.abc import Awaitable
 from pathlib import Path
 from typing import Protocol
 
-from chugg.models import DrillResult
+from chugg.models import DrillResult, FeedSettings
+from chugg.sampling import DEFAULT_FEED
 from chugg.storage import Repository
 
 
@@ -29,7 +30,12 @@ async def run(repository: Repository, controls: Controls) -> str:
         }
 
     await controls.reset()
-    assert await repository.snapshot() == {"progress": [], "preferences": None, "sampled": {}}
+    assert await repository.snapshot() == {
+        "progress": [],
+        "preferences": None,
+        "sampled": {},
+        "feed": DEFAULT_FEED,
+    }
     await repository.save_preferences({"side": "b", "familyId": "sicilian"})
     assert (await repository.snapshot())["preferences"] == {"side": "b", "familyId": "sicilian"}
     checks.append("Fresh defaults and preferences persist in IndexedDB")
@@ -100,6 +106,18 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert (await repository.snapshot())["sampled"] == {}
     assert len((await repository.snapshot())["progress"]) == 1
     checks.append("Reset clears the sampling history without touching practice progress")
+    await controls.reset()
+    feed: FeedSettings = {"exploration": 1.0, "recentIds": ["italian-main"], "side": "b"}
+    await repository.save_feed(feed)
+    # Each snapshot reopens the database, exactly as a reload does.
+    assert (await repository.snapshot())["feed"] == feed
+    await repository.record_sample("italian-main", "b")
+    await repository.import_text(await repository.export())
+    assert (await repository.snapshot())["feed"] == feed
+    checks.append("Variety, cooldown, and side filter survive reloads, draws, and backups")
+    assert (await repository.reset_samples())["feed"] == {**feed, "recentIds": []}
+    assert (await repository.snapshot())["feed"] == {**feed, "recentIds": []}
+    checks.append("Reset clears the cooldown but keeps the chosen variety and side")
     controls.unavailable(True)
     try:
         for operation in (repository.snapshot(), repository.record(result())):

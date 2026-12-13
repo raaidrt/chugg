@@ -10,16 +10,20 @@ from typing import TypedDict, assert_never, cast
 from chugg import dialogs, views
 from chugg.browser import Host, ProxyFactory
 from chugg.catalog import openings
-from chugg.models import LineProgress, Side
-from chugg.progress import now_ms
+from chugg.models import FeedSettings, LineProgress, Preferences, Side
+from chugg.progress import DEFAULT_PREFERENCES, now_ms
 from chugg.sampling import (
     EXPLORATION_MAX,
     EXPLORATION_MIN,
     count_sample,
+    feed_sides,
+    filter_family,
     remaining_draws,
+    remember_recent,
     sample_available_side,
     sample_opening,
     sample_side,
+    validate_feed,
 )
 from chugg.storage import Repository
 from chugg.trainer import Drill
@@ -47,8 +51,8 @@ class App:
         self.page: Page = "practice"
         self.progress: list[LineProgress] = []
         self.sampled: dict[str, int] = {}
-        self.recent_ids: list[str] = []
-        self.exploration = EXPLORATION_MIN
+        self.feed: FeedSettings = validate_feed(None)
+        self.preferences: Preferences | None = None
         self.drill: Drill | None = None
         self.ready = False
         self.dialog: Dialog | None = None
@@ -76,6 +80,7 @@ class App:
         try:
             snapshot = await self.repository.snapshot()
             self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
+            self.feed, self.preferences = snapshot["feed"], snapshot["preferences"]
         except Exception:
             self.error = (
                 "Device storage is unavailable. You can practice, but progress may not be saved."
@@ -96,8 +101,16 @@ class App:
                 case "progress":
                     body += views.progress_page(self.progress, self.host.date)
                 case "practice":
+                    sides = feed_sides(self.feed["side"])
+                    pool = filter_family(openings, self.family_filter)
                     body += views.home(
-                        self.ready, self.exploration, remaining_draws(openings, self.sampled)
+                        self.ready,
+                        self.feed["exploration"],
+                        remaining_draws(pool, self.sampled, sides),
+                        len(pool) * len(sides),
+                        self.family_filter,
+                        self.feed["side"],
+                        bool(self.sampled),
                     )
                 case _:
                     assert_never(self.page)
@@ -141,6 +154,12 @@ class App:
             f'<div class="app-shell" data-training="{str(self.drill is not None).lower()}">{body}</div>',
             focus,
         )
+
+    @property
+    def family_filter(self) -> str:
+        """The stored family preference, or "all" when it names no catalog family."""
+        family = (self.preferences or DEFAULT_PREFERENCES)["familyId"]
+        return family if any(row["familyId"] == family for row in openings) else "all"
 
     def offline_view(self) -> str:
         if not self.offline["refresh"] and not self.offline["error"]:
@@ -218,9 +237,24 @@ class App:
             self.error = "We couldn’t save this draw, so it may come up again after a reload."
             self.render()
 
+    async def save_feed(self) -> None:
+        try:
+            await self.repository.save_feed(self.feed)
+        except Exception:
+            self.error = "We couldn’t save your feed settings, so they may reset after a reload."
+            self.render()
+
+    async def save_preferences(self, preferences: Preferences) -> None:
+        try:
+            await self.repository.save_preferences(preferences)
+        except Exception:
+            self.error = "We couldn’t save your opening filter, so it may reset after a reload."
+            self.render()
+
     async def reset_history(self) -> None:
         try:
-            self.sampled = (await self.repository.reset_samples())["sampled"]
+            snapshot = await self.repository.reset_samples()
+            self.sampled, self.feed = snapshot["sampled"], snapshot["feed"]
         except Exception:
             self.error = "We couldn’t clear your sampling history on this device."
         self.render()
@@ -244,9 +278,11 @@ class App:
                     if value
                     else sample_opening(
                         openings,
-                        recent_ids=self.recent_ids,
+                        family_id=self.family_filter,
+                        recent_ids=self.feed["recentIds"],
                         sampled=self.sampled,
-                        exploration=self.exploration,
+                        exploration=self.feed["exploration"],
+                        sides=feed_sides(self.feed["side"]),
                     )
                 )
                 if not line:
@@ -256,13 +292,21 @@ class App:
                     self.cancel_timer()
                     self.drill = None
                 else:
-                    # A sampled draw takes a side the line has left; a library pick is
-                    # unrestricted because it never counts against the tally.
+                    # A sampled draw takes an allowed side the line has left; a library
+                    # pick only follows the side filter because it never counts against
+                    # the tally.
+                    sides = feed_sides(self.feed["side"])
                     side = (
-                        sample_side() if value else sample_available_side(line["id"], self.sampled)
+                        (sides[0] if len(sides) == 1 else sample_side())
+                        if value
+                        else sample_available_side(line["id"], self.sampled, sides=sides)
                     )
                     self.drill = Drill(line, side)
-                    self.recent_ids = [line["id"], *self.recent_ids][:5]
+                    self.feed = {
+                        **self.feed,
+                        "recentIds": remember_recent(line["id"], self.feed["recentIds"]),
+                    }
+                    self.spawn(self.save_feed())
                     if not value:
                         # Only sampled draws count. Choosing a line from the library is
                         # the user's own pick, not one of ours to retire.
@@ -278,10 +322,28 @@ class App:
                     return
                 if not isfinite(alpha):
                     return
-                self.exploration = min(EXPLORATION_MAX, max(EXPLORATION_MIN, alpha))
+                self.feed = {
+                    **self.feed,
+                    "exploration": min(EXPLORATION_MAX, max(EXPLORATION_MIN, alpha)),
+                }
+                self.spawn(self.save_feed())
+            case "feed-side":
+                if value not in ("any", "w", "b"):
+                    return
+                self.feed = {**self.feed, "side": value}
+                self.spawn(self.save_feed())
+            case "feed-family":
+                if value != "all" and not any(row["familyId"] == value for row in openings):
+                    return
+                # The backup's side preference is reserved; keep whatever is stored there.
+                self.preferences = {
+                    "side": (self.preferences or DEFAULT_PREFERENCES)["side"],
+                    "familyId": value,
+                }
+                self.spawn(self.save_preferences(self.preferences))
             case "reset-history":
                 self.sampled = {}
-                self.recent_ids = []
+                self.feed = {**self.feed, "recentIds": []}
                 self.spawn(self.reset_history())
             case "replay":
                 if self.drill:

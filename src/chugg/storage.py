@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import TypedDict, cast
 
 from chugg.browser import Host, ProxyFactory
-from chugg.models import Backup, DrillResult, LineProgress, Preferences, Side
+from chugg.models import Backup, DrillResult, FeedSettings, LineProgress, Preferences, Side
 from chugg.progress import (
     DEFAULT_PREFERENCES,
     merge_progress,
@@ -14,7 +14,7 @@ from chugg.progress import (
     record_result,
     validate_preferences,
 )
-from chugg.sampling import count_sample, validate_samples
+from chugg.sampling import count_sample, validate_feed, validate_samples
 
 
 class Snapshot(TypedDict):
@@ -22,6 +22,8 @@ class Snapshot(TypedDict):
     preferences: Preferences | None
     # Draws per line id and side, so rejection sampling can retire a drill already seen.
     sampled: dict[str, int]
+    # Variety, cooldown, and side filter, so the feed picks up where it left off.
+    feed: FeedSettings
 
 
 class Repository:
@@ -31,7 +33,11 @@ class Repository:
 
     async def snapshot(self) -> Snapshot:
         stored = cast(Snapshot, json.loads(await self.host.snapshot()))
-        return {**stored, "sampled": validate_samples(stored.get("sampled"))}
+        return {
+            **stored,
+            "sampled": validate_samples(stored.get("sampled")),
+            "feed": validate_feed(stored.get("feed")),
+        }
 
     async def mutate(self, operation: Callable[[Snapshot], Snapshot]) -> Snapshot:
         def apply(text: str) -> str:
@@ -68,7 +74,16 @@ class Repository:
         return await self.mutate(apply)
 
     async def reset_samples(self) -> Snapshot:
-        return await self.mutate(lambda snapshot: {**snapshot, "sampled": {}})
+        # A reset starts the feed fresh, so the cooldown goes with the tally.
+        def apply(snapshot: Snapshot) -> Snapshot:
+            feed = validate_feed(snapshot.get("feed"))
+            return {**snapshot, "sampled": {}, "feed": {**feed, "recentIds": []}}
+
+        return await self.mutate(apply)
+
+    async def save_feed(self, feed: FeedSettings) -> Snapshot:
+        validated = validate_feed(feed)
+        return await self.mutate(lambda snapshot: {**snapshot, "feed": validated})
 
     async def save_preferences(self, preferences: Preferences) -> None:
         validated = validate_preferences(preferences)

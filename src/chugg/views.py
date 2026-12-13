@@ -9,7 +9,7 @@ from typing import cast
 import chess
 
 from chugg.catalog import openings
-from chugg.models import LineProgress
+from chugg.models import LineProgress, SideFilter
 from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN, SIDES
 from chugg.trainer import Drill, notation, player_move_count
 from chugg.ui_types import ButtonAction
@@ -54,12 +54,52 @@ def button(
     return f"<button {' '.join(attributes)}>{content}</button>"
 
 
-def home(ready: bool, exploration: float, remaining: int) -> str:
+def families() -> list[tuple[str, str]]:
+    return sorted(
+        {row["familyId"]: row["family"] for row in openings}.items(), key=lambda pair: pair[1]
+    )
+
+
+def option(value: str, label: str, selected: str) -> str:
+    return (
+        f'<option value="{e(value)}"{" selected" if value == selected else ""}>{e(label)}</option>'
+    )
+
+
+def feed_filters(ready: bool, family: str, side: SideFilter) -> str:
+    disabled = "" if ready else " disabled"
+    family_options = option("all", "All openings", family) + "".join(
+        option(key, name, family) for key, name in families()
+    )
+    side_options = "".join(
+        option(value, label, side)
+        for value, label in (("any", "Either side"), ("w", "White"), ("b", "Black"))
+    )
+    return f"""
+        <div class="feed-filters">
+            <select data-action="feed-family" aria-label="Openings to practice"{disabled}>{family_options}</select>
+            <select data-action="feed-side" aria-label="Side to play"{disabled}>{side_options}</select>
+        </div>
+    """
+
+
+def home(
+    ready: bool,
+    exploration: float,
+    remaining: int,
+    total: int = len(openings) * len(SIDES),
+    family: str = "all",
+    side: SideFilter = "any",
+    history: bool | None = None,
+) -> str:
     percent = round((exploration - EXPLORATION_MIN) / (EXPLORATION_MAX - EXPLORATION_MIN) * 100)
-    # Each opening is a separate drill from each side, and is counted that way.
-    total = len(openings) * len(SIDES)
+    # Each opening is a separate drill from each side, and is counted that way; filters
+    # narrow the total to the family and side the feed draws from.
+    filtered = total < len(openings) * len(SIDES)
     status = (
-        "Every opening has had its turn from both sides. Reset to see them again."
+        "Every drill in this feed has had its turn. Reset or widen the filters to keep going."
+        if not remaining and filtered
+        else "Every opening has had its turn from both sides. Reset to see them again."
         if not remaining
         else f"All {total} drills can still come up."
         if remaining == total
@@ -72,7 +112,8 @@ def home(ready: bool, exploration: float, remaining: int) -> str:
         icon("RotateCcw", 15) + " Reset history",
         "reset-history",
         "text-button reset-button",
-        disabled=not ready or remaining == total,
+        # The tally is global, so a filtered feed can still have history elsewhere.
+        disabled=not ready or not (remaining != total if history is None else history),
     )
     return f"""
         <main class="home-page">
@@ -80,6 +121,7 @@ def home(ready: bool, exploration: float, remaining: int) -> str:
             <div class="home-hero">
                 <h1 class="home-title">Chugg</h1>
                 {start}
+                {feed_filters(ready, family, side)}
                 <div class="variety-control">
                     <input
                         type="range"
@@ -118,12 +160,8 @@ def header() -> str:
 
 
 def library(query: str, family: str, progress: list[LineProgress]) -> str:
-    families = sorted(
-        {row["familyId"]: row["family"] for row in openings}.items(), key=lambda pair: pair[1]
-    )
-    options = '<option value="">All families</option>' + "".join(
-        f'<option value="{e(key)}"{" selected" if key == family else ""}>{e(name)}</option>'
-        for key, name in families
+    options = option("", "All families", family) + "".join(
+        option(key, name, family) for key, name in families()
     )
     cards: list[str] = []
     for row in openings:

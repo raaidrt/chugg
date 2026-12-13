@@ -25,7 +25,7 @@ async function transaction(mutation) {
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['progress', 'settings'], mutation ? 'readwrite' : 'readonly');
-    let failure, result, pending = 3;
+    let failure, result, pending = 4;
     const snapshot = {};
     tx.oncomplete = () => { db.close(); resolve(JSON.stringify(result)); };
     tx.onabort = () => { db.close(); reject(failure || tx.error || new Error('Device storage is unavailable.')); };
@@ -39,6 +39,7 @@ async function transaction(mutation) {
           for (const row of result.progress) tx.objectStore('progress').put(row);
           if (result.preferences) tx.objectStore('settings').put(result.preferences, 'preferences');
           if (result.sampled) tx.objectStore('settings').put(result.sampled, 'sampled');
+          if (result.feed) tx.objectStore('settings').put(result.feed, 'feed');
         }
       } catch (error) { failure = error; tx.abort(); }
     };
@@ -48,6 +49,8 @@ async function transaction(mutation) {
     prefs.onsuccess = () => {snapshot.preferences = prefs.result || null; loaded();};
     const sampled = tx.objectStore('settings').get('sampled');
     sampled.onsuccess = () => {snapshot.sampled = sampled.result || {}; loaded();};
+    const feed = tx.objectStore('settings').get('feed');
+    feed.onsuccess = () => {snapshot.feed = feed.result || null; loaded();};
   });
 }
 
