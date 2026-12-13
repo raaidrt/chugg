@@ -29,7 +29,13 @@ async def run(repository: Repository, controls: Controls) -> str:
         }
 
     await controls.reset()
-    assert await repository.snapshot() == {"progress": [], "preferences": None, "sampled": {}}
+    assert await repository.snapshot() == {
+        "progress": [],
+        "preferences": None,
+        "sampled": {},
+        "exploration": None,
+        "recent": [],
+    }
     await repository.save_preferences({"side": "b", "familyId": "sicilian"})
     assert (await repository.snapshot())["preferences"] == {"side": "b", "familyId": "sicilian"}
     checks.append("Fresh defaults and preferences persist in IndexedDB")
@@ -100,6 +106,24 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert (await repository.snapshot())["sampled"] == {}
     assert len((await repository.snapshot())["progress"]) == 1
     checks.append("Reset clears the sampling history without touching practice progress")
+    await controls.reset()
+    await repository.save_exploration(0.6)
+    await repository.save_exploration(1.0)
+    await repository.record_sample("italian-main", "w")
+    await repository.remember_recent("sicilian-main")
+    await repository.record_sample("ruy-lopez-main", "b")
+    saved = await repository.snapshot()
+    assert saved["exploration"] == 1.0
+    assert saved["recent"] == ["ruy-lopez-main", "sicilian-main", "italian-main"]
+    assert saved["sampled"] == {"italian-main:w": 1, "ruy-lopez-main:b": 1}
+    await repository.record(result())
+    await repository.import_text(await repository.export())
+    after = await repository.snapshot()
+    assert after["exploration"] == 1.0 and after["recent"] == saved["recent"]
+    checks.append("Variety slider and cooldown persist; progress writes and backups keep them")
+    reset = await repository.reset_samples()
+    assert reset["recent"] == [] and reset["exploration"] == 1.0
+    checks.append("Reset clears the cooldown but keeps the variety setting")
     controls.unavailable(True)
     try:
         for operation in (repository.snapshot(), repository.record(result())):

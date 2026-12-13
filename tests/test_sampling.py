@@ -8,6 +8,7 @@ from chugg.catalog import openings
 from chugg.models import OpeningLine
 from chugg.progress import MAX_COUNT
 from chugg.sampling import (
+    COOLDOWN,
     EXPLORATION_MAX,
     EXPLORATION_MIN,
     SAMPLE_LIMIT,
@@ -15,11 +16,14 @@ from chugg.sampling import (
     available_lines,
     available_sides,
     count_sample,
+    push_recent,
     remaining_draws,
     sample_available_side,
     sample_key,
     sample_opening,
     sample_side,
+    validate_exploration,
+    validate_recent,
     validate_samples,
 )
 
@@ -379,3 +383,38 @@ def test_remaining_draws_counts_openings_and_sides() -> None:
     assert remaining_draws(lines, spent("a", "b")) == 0
     # Unknown ids belong to other catalogs and must not retire anything.
     assert remaining_draws(lines, spent("gone")) == 4
+
+
+def test_saved_exploration_is_clamped_or_ignored() -> None:
+    assert validate_exploration(0.5) == 0.5
+    assert validate_exploration(1) == EXPLORATION_MAX
+    assert validate_exploration(0) == EXPLORATION_MIN
+    assert validate_exploration(7.5) == EXPLORATION_MAX
+    unusable: list[object] = [None, True, "0.5", float("nan"), float("inf"), [], {}]
+    for value in unusable:
+        assert validate_exploration(value) is None
+
+
+def test_cooldown_keeps_the_newest_distinct_lines() -> None:
+    recent: list[str] = []
+    for identifier in ("a", "b", "c", "a", "d", "e", "f"):
+        recent = push_recent(identifier, recent)
+    assert recent == ["f", "e", "d", "a", "c"]
+    assert len(recent) == COOLDOWN
+
+
+def test_saved_cooldown_survives_unreadable_storage() -> None:
+    assert validate_recent(["a", "bad id", 3, "a", "b"]) == ["a", "b"]
+    assert validate_recent([f"line-{index}" for index in range(9)]) == [
+        f"line-{index}" for index in range(COOLDOWN)
+    ]
+    unusable: list[object] = [None, {}, "a", 7]
+    for value in unusable:
+        assert validate_recent(value) == []
+
+
+def test_restored_cooldown_steers_the_next_draw() -> None:
+    lines = [line("a", "x", 1000), line("b", "x", 1)]
+    restored = validate_recent(push_recent("a", []))
+    pick = sample_opening(lines, recent_ids=restored, rng=lambda: 0.0)
+    assert pick is not None and pick["id"] == "b"

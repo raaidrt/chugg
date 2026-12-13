@@ -35,6 +35,12 @@ class LineProgress(TypedDict):
 
 
 class Preferences(TypedDict):
+    """Reserved for backup compatibility; the app does not read these yet.
+
+    The version 1 backup format requires this object, so it is still validated, stored,
+    exported, and merged on import. Sampling uses every family, and the side is random.
+    """
+
     side: Side
     familyId: str
 

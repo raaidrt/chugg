@@ -16,6 +16,7 @@ from chugg.sampling import (
     EXPLORATION_MAX,
     EXPLORATION_MIN,
     count_sample,
+    push_recent,
     remaining_draws,
     sample_available_side,
     sample_opening,
@@ -76,6 +77,9 @@ class App:
         try:
             snapshot = await self.repository.snapshot()
             self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
+            self.recent_ids = snapshot["recent"]
+            if snapshot["exploration"] is not None:
+                self.exploration = snapshot["exploration"]
         except Exception:
             self.error = (
                 "Device storage is unavailable. You can practice, but progress may not be saved."
@@ -218,6 +222,20 @@ class App:
             self.error = "We couldn’t save this draw, so it may come up again after a reload."
             self.render()
 
+    async def remember_recent(self, line_id: str) -> None:
+        try:
+            await self.repository.remember_recent(line_id)
+        except Exception:
+            # Only the cooldown is affected: this pick may come up again after a reload.
+            pass
+
+    async def save_exploration(self, exploration: float) -> None:
+        try:
+            await self.repository.save_exploration(exploration)
+        except Exception:
+            self.error = "We couldn’t save your variety setting, so it may reset after a reload."
+            self.render()
+
     async def reset_history(self) -> None:
         try:
             self.sampled = (await self.repository.reset_samples())["sampled"]
@@ -262,12 +280,14 @@ class App:
                         sample_side() if value else sample_available_side(line["id"], self.sampled)
                     )
                     self.drill = Drill(line, side)
-                    self.recent_ids = [line["id"], *self.recent_ids][:5]
+                    self.recent_ids = push_recent(line["id"], self.recent_ids)
                     if not value:
                         # Only sampled draws count. Choosing a line from the library is
                         # the user's own pick, not one of ours to retire.
                         self.sampled = count_sample(line["id"], side, self.sampled)
                         self.spawn(self.save_sample(line["id"], side))
+                    else:
+                        self.spawn(self.remember_recent(line["id"]))
                     self.schedule()
                 self.dialog, self.page = None, "practice"
                 self.host.scroll()
@@ -279,6 +299,7 @@ class App:
                 if not isfinite(alpha):
                     return
                 self.exploration = min(EXPLORATION_MAX, max(EXPLORATION_MIN, alpha))
+                self.spawn(self.save_exploration(self.exploration))
             case "reset-history":
                 self.sampled = {}
                 self.recent_ids = []

@@ -14,7 +14,13 @@ from chugg.progress import (
     record_result,
     validate_preferences,
 )
-from chugg.sampling import count_sample, validate_samples
+from chugg.sampling import (
+    count_sample,
+    push_recent,
+    validate_exploration,
+    validate_recent,
+    validate_samples,
+)
 
 
 class Snapshot(TypedDict):
@@ -22,6 +28,10 @@ class Snapshot(TypedDict):
     preferences: Preferences | None
     # Draws per line id and side, so rejection sampling can retire a drill already seen.
     sampled: dict[str, int]
+    # The home screen's variety slider; None until the user first moves it.
+    exploration: float | None
+    # Newest-first ids of the lines just played, so the cooldown survives a reload.
+    recent: list[str]
 
 
 class Repository:
@@ -31,7 +41,12 @@ class Repository:
 
     async def snapshot(self) -> Snapshot:
         stored = cast(Snapshot, json.loads(await self.host.snapshot()))
-        return {**stored, "sampled": validate_samples(stored.get("sampled"))}
+        return {
+            **stored,
+            "sampled": validate_samples(stored.get("sampled")),
+            "exploration": validate_exploration(stored.get("exploration")),
+            "recent": validate_recent(stored.get("recent")),
+        }
 
     async def mutate(self, operation: Callable[[Snapshot], Snapshot]) -> Snapshot:
         def apply(text: str) -> str:
@@ -61,14 +76,36 @@ class Repository:
         return await self.mutate(apply)
 
     async def record_sample(self, line_id: str, side: Side) -> Snapshot:
+        """Tally a sampled draw and put it on the cooldown in one transaction."""
+
         def apply(snapshot: Snapshot) -> Snapshot:
             tally = validate_samples(snapshot.get("sampled"))
-            return {**snapshot, "sampled": count_sample(line_id, side, tally)}
+            recent = validate_recent(snapshot.get("recent"))
+            return {
+                **snapshot,
+                "sampled": count_sample(line_id, side, tally),
+                "recent": push_recent(line_id, recent),
+            }
+
+        return await self.mutate(apply)
+
+    async def remember_recent(self, line_id: str) -> Snapshot:
+        """Put a library pick on the cooldown without counting it as a draw."""
+
+        def apply(snapshot: Snapshot) -> Snapshot:
+            recent = validate_recent(snapshot.get("recent"))
+            return {**snapshot, "recent": push_recent(line_id, recent)}
 
         return await self.mutate(apply)
 
     async def reset_samples(self) -> Snapshot:
-        return await self.mutate(lambda snapshot: {**snapshot, "sampled": {}})
+        return await self.mutate(lambda snapshot: {**snapshot, "sampled": {}, "recent": []})
+
+    async def save_exploration(self, exploration: float) -> Snapshot:
+        value = validate_exploration(exploration)
+        if value is None:
+            raise ValueError("Invalid exploration share.")
+        return await self.mutate(lambda snapshot: {**snapshot, "exploration": value})
 
     async def save_preferences(self, preferences: Preferences) -> None:
         validated = validate_preferences(preferences)

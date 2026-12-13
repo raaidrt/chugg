@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from math import isfinite
 from random import Random
+from typing import cast
 
 from chugg.models import OpeningLine, Side
 from chugg.progress import MAX_COUNT, integer, mapping, valid_id
@@ -15,6 +16,8 @@ EXPLORATION_MAX = 1.0
 # Rejection sampling retires an opening from one side once it has been drawn this often.
 SAMPLE_LIMIT = 2
 SIDES: tuple[Side, ...] = ("w", "b")
+# Recently played lines sit out this many draws; the list is saved so a reload keeps it.
+COOLDOWN = 5
 
 
 def sample_key(line_id: str, side: Side) -> str:
@@ -37,6 +40,29 @@ def validate_samples(value: object) -> dict[str, int]:
         for key, count in value.items()
         if valid_sample_key(key) and integer(count) and count > 0
     }
+
+
+def validate_exploration(value: object) -> float | None:
+    """A saved slider value, clamped to the slider's range; anything unreadable is None."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
+        return None
+    return min(EXPLORATION_MAX, max(EXPLORATION_MIN, float(value)))
+
+
+def validate_recent(value: object) -> list[str]:
+    """Sanitize the saved cooldown list; unreadable entries are simply forgotten."""
+    if not isinstance(value, list):
+        return []
+    ids: list[str] = []
+    for item in cast(list[object], value):
+        if valid_id(item) and item not in ids:
+            ids.append(item)
+    return ids[:COOLDOWN]
+
+
+def push_recent(line_id: str, recent: Sequence[str]) -> list[str]:
+    """Put the line just played at the front of the cooldown, keeping the newest few."""
+    return [line_id, *(item for item in recent if item != line_id)][:COOLDOWN]
 
 
 def count_sample(line_id: str, side: Side, counts: dict[str, int]) -> dict[str, int]:
