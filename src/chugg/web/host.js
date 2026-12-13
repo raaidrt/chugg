@@ -25,7 +25,7 @@ async function transaction(mutation) {
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['progress', 'settings'], mutation ? 'readwrite' : 'readonly');
-    let failure, result, pending = 3;
+    let failure, result, pending = 5;
     const snapshot = {};
     tx.oncomplete = () => { db.close(); resolve(JSON.stringify(result)); };
     tx.onabort = () => { db.close(); reject(failure || tx.error || new Error('Device storage is unavailable.')); };
@@ -39,6 +39,8 @@ async function transaction(mutation) {
           for (const row of result.progress) tx.objectStore('progress').put(row);
           if (result.preferences) tx.objectStore('settings').put(result.preferences, 'preferences');
           if (result.sampled) tx.objectStore('settings').put(result.sampled, 'sampled');
+          if (typeof result.exploration === 'number') tx.objectStore('settings').put(result.exploration, 'exploration');
+          if (Array.isArray(result.recent)) tx.objectStore('settings').put(result.recent, 'recent');
         }
       } catch (error) { failure = error; tx.abort(); }
     };
@@ -48,6 +50,10 @@ async function transaction(mutation) {
     prefs.onsuccess = () => {snapshot.preferences = prefs.result || null; loaded();};
     const sampled = tx.objectStore('settings').get('sampled');
     sampled.onsuccess = () => {snapshot.sampled = sampled.result || {}; loaded();};
+    const exploration = tx.objectStore('settings').get('exploration');
+    exploration.onsuccess = () => {snapshot.exploration = exploration.result ?? null; loaded();};
+    const recent = tx.objectStore('settings').get('recent');
+    recent.onsuccess = () => {snapshot.recent = recent.result || []; loaded();};
   });
 }
 
