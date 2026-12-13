@@ -2,6 +2,8 @@
 let dispatch = () => {};
 let registration;
 let offline = {ready: false, refresh: false, error: false};
+// Keys of the `settings` store; Python validates every value it reads back.
+const SETTINGS = ['preferences', 'sampled', 'exploration', 'recent'];
 const notify = () => dispatch('offline', JSON.stringify(offline));
 
 function database() {
@@ -25,7 +27,7 @@ async function transaction(mutation) {
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['progress', 'settings'], mutation ? 'readwrite' : 'readonly');
-    let failure, result, pending = 3;
+    let failure, result, pending = 1 + SETTINGS.length;
     const snapshot = {};
     tx.oncomplete = () => { db.close(); resolve(JSON.stringify(result)); };
     tx.onabort = () => { db.close(); reject(failure || tx.error || new Error('Device storage is unavailable.')); };
@@ -37,17 +39,16 @@ async function transaction(mutation) {
         result = mutation ? JSON.parse(mutation(JSON.stringify(snapshot))) : snapshot;
         if (mutation) {
           for (const row of result.progress) tx.objectStore('progress').put(row);
-          if (result.preferences) tx.objectStore('settings').put(result.preferences, 'preferences');
-          if (result.sampled) tx.objectStore('settings').put(result.sampled, 'sampled');
+          for (const key of SETTINGS) if (result[key] != null) tx.objectStore('settings').put(result[key], key);
         }
       } catch (error) { failure = error; tx.abort(); }
     };
     const rows = tx.objectStore('progress').getAll();
     rows.onsuccess = () => {snapshot.progress = rows.result; loaded();};
-    const prefs = tx.objectStore('settings').get('preferences');
-    prefs.onsuccess = () => {snapshot.preferences = prefs.result || null; loaded();};
-    const sampled = tx.objectStore('settings').get('sampled');
-    sampled.onsuccess = () => {snapshot.sampled = sampled.result || {}; loaded();};
+    for (const key of SETTINGS) {
+      const request = tx.objectStore('settings').get(key);
+      request.onsuccess = () => {snapshot[key] = request.result ?? null; loaded();};
+    }
   });
 }
 

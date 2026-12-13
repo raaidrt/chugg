@@ -44,10 +44,11 @@ The service worker precaches the entire distribution, including Python and its s
 ## What is included
 
 - The same 45 exact named opening lines across 13 families, with stable IDs and curated Lichess CC0 names/move orders.
-- Popularity-weighted line selection, exponent 0.7, an adjustable 5%–100% exploration share, and recent-line cooldown.
+- Popularity-weighted line selection, exponent 0.7, an adjustable 5%–100% exploration share, and a five-line recent cooldown; the slider and cooldown are saved on the device and survive reloads.
+- Home-screen feed filters for one opening family and/or one side (**Both sides**, **White only**, **Black only**), saved as the device's preferences and applied to every new sampled drill.
 - Rejection sampling that retires a line after two draws from a side, counting White and Black separately, plus a home-screen count of the drills left and a **Reset history** button. Library picks are yours, not draws, so they never retire a line.
 - TWIC tournament issues 1600–1603 reference counts; tournament-sample frequencies, not online rapid population estimates.
-- Random White/Black assignment for each new drill, one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
+- Random White/Black assignment for each new drill (unless the side filter picks one), one-second name reveal, legal moves, 650 ms opponent replies, hints, move history, replay with the same side, and library browsing.
 - Device-only per-side progress, version 1 JSON export/import, persistent-storage requests, and Safari/Android installation guidance.
 - Original Maestro pieces, interface icons, colors, responsive styling, dialogs, and install icons.
 
@@ -64,7 +65,7 @@ uv run scripts/browser-tests.py
 # Open http://127.0.0.1:4182/
 ```
 
-This dedicated test origin is disposable: the harness resets its `chugg` database. It verifies concurrent writes, original backups, idempotent merging, atomic rollback, sampling-history tallies and resets, and unavailable storage. Keep it separate from a personal practice origin. See [verification results](docs/VERIFICATION.md).
+This dedicated test origin is disposable: the harness resets its `chugg` database. It verifies concurrent writes, original backups, idempotent merging, atomic rollback, sampling-history tallies and resets, the variety slider, cooldown and feed filters surviving a reload, and unavailable storage. Keep it separate from a personal practice origin. See [verification results](docs/VERIFICATION.md).
 
 ## Deploy to GitHub Pages
 

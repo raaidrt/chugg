@@ -10,7 +10,7 @@ from chugg.models import Backup, DrillResult, LineProgress, Preferences
 MAX_BACKUP_BYTES = 2 * 1024 * 1024
 MAX_RECORDS = 10_000
 MAX_COUNT = 1_000_000_000
-DEFAULT_PREFERENCES: Preferences = {"side": "w", "familyId": "all"}
+DEFAULT_PREFERENCES: Preferences = {"side": "any", "familyId": "all"}
 
 
 def now_ms() -> int:
@@ -47,7 +47,7 @@ def validate_preferences(value: object) -> Preferences:
     if (
         not mapping(value)
         or set(value) != {"side", "familyId"}
-        or value["side"] not in ("w", "b")
+        or value["side"] not in ("w", "b", "any")
         or not valid_id(value["familyId"])
     ):
         raise ValueError("Invalid backup preferences.")

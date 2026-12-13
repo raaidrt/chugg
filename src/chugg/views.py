@@ -1,16 +1,16 @@
 """Escaped HTML presentation; existing class names and assets preserve the visual design."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from html import escape
 from pathlib import Path
 from typing import cast
 
 import chess
 
-from chugg.catalog import openings
-from chugg.models import LineProgress
-from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN, SIDES
+from chugg.catalog import families, openings
+from chugg.models import LineProgress, SideFilter
+from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN
 from chugg.trainer import Drill, notation, player_move_count
 from chugg.ui_types import ButtonAction
 
@@ -54,12 +54,37 @@ def button(
     return f"<button {' '.join(attributes)}>{content}</button>"
 
 
-def home(ready: bool, exploration: float, remaining: int) -> str:
+SIDE_OPTIONS: tuple[tuple[SideFilter, str], ...] = (
+    ("any", "Both sides"),
+    ("w", "White only"),
+    ("b", "Black only"),
+)
+
+
+def options(choices: Sequence[tuple[str, str]], selected: str) -> str:
+    return "".join(
+        f'<option value="{e(key)}"{" selected" if key == selected else ""}>{e(name)}</option>'
+        for key, name in choices
+    )
+
+
+def home(
+    ready: bool,
+    exploration: float,
+    *,
+    family_id: str,
+    side: SideFilter,
+    remaining: int,
+    total: int,
+    can_reset: bool,
+) -> str:
     percent = round((exploration - EXPLORATION_MIN) / (EXPLORATION_MAX - EXPLORATION_MIN) * 100)
     # Each opening is a separate drill from each side, and is counted that way.
-    total = len(openings) * len(SIDES)
+    filtered = family_id != "all" or side != "any"
     status = (
-        "Every opening has had its turn from both sides. Reset to see them again."
+        "Every drill in this feed has had its turn. Reset or change the filters to see more."
+        if not remaining and filtered
+        else "Every opening has had its turn from both sides. Reset to see them again."
         if not remaining
         else f"All {total} drills can still come up."
         if remaining == total
@@ -72,14 +97,25 @@ def home(ready: bool, exploration: float, remaining: int) -> str:
         icon("RotateCcw", 15) + " Reset history",
         "reset-history",
         "text-button reset-button",
-        disabled=not ready or remaining == total,
+        disabled=not ready or not can_reset,
     )
+    disabled = "disabled" if not ready else ""
+    family_options = options([("all", "All openings"), *families], family_id)
+    side_options = options(SIDE_OPTIONS, side)
     return f"""
         <main class="home-page">
             {button(icon("Menu", 22), "menu", "icon-button home-menu", label="Open menu")}
             <div class="home-hero">
                 <h1 class="home-title">Chugg</h1>
                 {start}
+                <div class="feed-filters">
+                    <select data-action="feed-family" aria-label="Openings for new drills" {disabled}>
+                        {family_options}
+                    </select>
+                    <select data-action="feed-side" aria-label="Side for new drills" {disabled}>
+                        {side_options}
+                    </select>
+                </div>
                 <div class="variety-control">
                     <input
                         type="range"
@@ -90,7 +126,7 @@ def home(ready: bool, exploration: float, remaining: int) -> str:
                         value="{exploration:g}"
                         aria-label="Opening variety"
                         aria-valuetext="{percent}% random"
-                        {"disabled" if not ready else ""}
+                        {disabled}
                     />
                     <div class="variety-labels" aria-hidden="true">
                         <span>Popular</span>
@@ -118,13 +154,7 @@ def header() -> str:
 
 
 def library(query: str, family: str, progress: list[LineProgress]) -> str:
-    families = sorted(
-        {row["familyId"]: row["family"] for row in openings}.items(), key=lambda pair: pair[1]
-    )
-    options = '<option value="">All families</option>' + "".join(
-        f'<option value="{e(key)}"{" selected" if key == family else ""}>{e(name)}</option>'
-        for key, name in families
-    )
+    family_options = options([("", "All families"), *families], family)
     cards: list[str] = []
     for row in openings:
         if (
@@ -184,7 +214,7 @@ def library(query: str, family: str, progress: list[LineProgress]) -> str:
                     />
                 </label>
                 <select data-action="family" aria-label="Filter opening family">
-                    {options}
+                    {family_options}
                 </select>
             </div>
             <div class="library-grid">

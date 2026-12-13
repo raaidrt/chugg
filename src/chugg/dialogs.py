@@ -29,7 +29,9 @@ def sampling() -> str:
     return f"""<p>Chugg gives common opening lines more weight.
         We soften the weights so less common lines still get their turn.</p>
       <p>The Popular–Random slider on the home screen sets how adventurous the picks are.
-        At Popular, common lines come up most; at Random, every line is equally likely.</p>
+        At Popular, common lines come up most; at Random, every line is equally likely.
+        Above it, you can limit new drills to one opening family or to one side. These
+        choices stay on this device.</p>
       <p>Our catalog uses <strong>{metadata["totalGames"]:,} games</strong> from {e(metadata["source"])}. {metadata["classifiedGames"]:,} games matched a supported training line.</p>
       <p>{e(metadata["description"])}</p>
       <p>Recently shown lines are avoided when other choices are available. Once a line has come up
@@ -37,8 +39,8 @@ def sampling() -> str:
         gets its turn; White and Black are counted separately, the same way your progress is. The
         home screen shows how many drills are left and resets the history. Lines you start from the
         library are your own pick and never count toward that.</p>
-      <p>White or Black is chosen at random for each new drill, unless only one side of that line
-        is left to practice.</p>
+      <p>White or Black is chosen at random for each new drill, unless you picked a side or only
+        one side of that line is left to practice.</p>
       <a class="device-dialog-help" href="credits.html">Catalog sources and credits {icon("ArrowRight", 14)}</a>
       <div class="device-dialog-section">{button("Got it " + icon("Check", 17), "close", "primary-button full-width")}</div>"""
 

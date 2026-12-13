@@ -823,6 +823,19 @@ body.dragging-piece .square {
   font-size: 16px;
   letter-spacing: 0.2px;
 }
+.feed-filters {
+  width: min(100%, 220px);
+  display: grid;
+  gap: 8px;
+  margin-top: -12px;
+}
+.feed-filters select {
+  min-height: 40px;
+  padding: 9px 38px 9px 12px;
+}
+.feed-filters select:disabled {
+  opacity: 0.6;
+}
 .variety-control {
   width: min(100%, 220px);
   display: grid;

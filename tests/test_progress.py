@@ -104,6 +104,7 @@ def test_invalid_record_rejected(changes: dict[str, object]) -> None:
         (backup(version=True), "supported"),
         ("{", "valid JSON"),
         (backup(preferences={"side": "w", "familyId": ""}), "preferences"),
+        (backup(preferences={"side": "random", "familyId": "all"}), "preferences"),
         (" " * (MAX_BACKUP_BYTES + 1), "too large"),
         (backup(progress=[{"invalid": 1}] * 10001), "supported"),
         (backup(exportedAt=float("nan")), "valid JSON"),
@@ -124,6 +125,8 @@ def test_duplicate_keys_and_whole_document_validation() -> None:
         "side": "w",
         "familyId": "all",
     }
+    # "any" is the unfiltered feed; older backups only ever carry "w" or "b".
+    assert validate_preferences({"side": "any", "familyId": "sicilian-defense"})["side"] == "any"
     unknown = {**row, "lineId": "future.line:42"}
     assert parse_backup(backup(progress=[unknown]))["progress"][0]["lineId"] == unknown["lineId"]
 

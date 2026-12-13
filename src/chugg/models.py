@@ -3,6 +3,8 @@
 from typing import Literal, TypedDict
 
 Side = Literal["w", "b"]
+# The side a new drill may be drawn for: one side only, or either at random.
+SideFilter = Literal["w", "b", "any"]
 
 
 class OpeningLine(TypedDict):
@@ -35,7 +37,8 @@ class LineProgress(TypedDict):
 
 
 class Preferences(TypedDict):
-    side: Side
+    # Feed filters for sampled drills; "all" and "any" leave the feed unrestricted.
+    side: SideFilter
     familyId: str
 
 

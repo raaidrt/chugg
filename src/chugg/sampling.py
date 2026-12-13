@@ -3,8 +3,9 @@
 from collections.abc import Callable, Mapping, Sequence
 from math import isfinite
 from random import Random
+from typing import cast
 
-from chugg.models import OpeningLine, Side
+from chugg.models import OpeningLine, Side, SideFilter
 from chugg.progress import MAX_COUNT, integer, mapping, valid_id
 
 POPULARITY_EXPONENT = 0.7
@@ -15,6 +16,8 @@ EXPLORATION_MAX = 1.0
 # Rejection sampling retires an opening from one side once it has been drawn this often.
 SAMPLE_LIMIT = 2
 SIDES: tuple[Side, ...] = ("w", "b")
+# The cooldown keeps this many most recently started lines out of the next draw.
+RECENT_LIMIT = 5
 
 
 def sample_key(line_id: str, side: Side) -> str:
@@ -44,6 +47,31 @@ def count_sample(line_id: str, side: Side, counts: dict[str, int]) -> dict[str, 
     if not valid_sample_key(key):
         raise ValueError("Invalid sampled line.")
     return {**counts, key: min(MAX_COUNT, counts.get(key, 0) + 1)}
+
+
+def validate_exploration(value: object) -> float:
+    """The device's saved slider value, clamped to the slider; anything else is the default."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
+        return EXPLORATION_MIN
+    return min(EXPLORATION_MAX, max(EXPLORATION_MIN, float(value)))
+
+
+def validate_recent(value: object) -> list[str]:
+    """The device's saved cooldown, most recent first; unreadable entries are forgotten."""
+    if not isinstance(value, list):
+        return []
+    recent: list[str] = []
+    for item in cast(list[object], value):
+        if valid_id(item) and item not in recent:
+            recent.append(item)
+    return recent[:RECENT_LIMIT]
+
+
+def push_recent(line_id: str, recent: Sequence[str]) -> list[str]:
+    """Put a just-started line at the front of the cooldown."""
+    if not valid_id(line_id):
+        raise ValueError("Invalid recent line.")
+    return [line_id, *(item for item in recent if item != line_id)][:RECENT_LIMIT]
 
 
 def sample_side(rng: Callable[[], float] | None = None) -> Side:
@@ -78,52 +106,88 @@ def weighted_pick[T](
     return items[-1]
 
 
-def available_sides(line_id: str, sampled: Mapping[str, int] | None = None) -> list[Side]:
+def feed_sides(side: SideFilter = "any") -> tuple[Side, ...]:
+    """The sides a feed draws for: both, unless the feed is filtered to one."""
+    return SIDES if side == "any" else (side,)
+
+
+def in_family(lines: Sequence[OpeningLine], family_id: str = "all") -> list[OpeningLine]:
+    """The lines of one opening family; empty or "all" keeps every line."""
+    return [
+        line
+        for line in lines
+        if not family_id or family_id == "all" or line["familyId"] == family_id
+    ]
+
+
+def available_sides(
+    line_id: str, sampled: Mapping[str, int] | None = None, side: SideFilter = "any"
+) -> list[Side]:
     """Sides this opening can still be drawn for: fewer than SAMPLE_LIMIT draws so far."""
     counts = sampled or {}
-    return [side for side in SIDES if counts.get(sample_key(line_id, side), 0) < SAMPLE_LIMIT]
+    return [
+        option
+        for option in feed_sides(side)
+        if counts.get(sample_key(line_id, option), 0) < SAMPLE_LIMIT
+    ]
 
 
 def available_lines(
-    lines: Sequence[OpeningLine], sampled: Mapping[str, int] | None = None
+    lines: Sequence[OpeningLine],
+    sampled: Mapping[str, int] | None = None,
+    side: SideFilter = "any",
 ) -> list[OpeningLine]:
     """Lines rejection sampling still accepts: at least one side left to draw."""
-    return [line for line in lines if available_sides(line["id"], sampled)]
+    return [line for line in lines if available_sides(line["id"], sampled, side)]
 
 
-def remaining_draws(lines: Sequence[OpeningLine], sampled: Mapping[str, int] | None = None) -> int:
-    """How many opening-and-side drills the sampler can still produce."""
-    return sum(len(available_sides(line["id"], sampled)) for line in lines)
+def remaining_draws(
+    lines: Sequence[OpeningLine],
+    sampled: Mapping[str, int] | None = None,
+    *,
+    family_id: str = "all",
+    side: SideFilter = "any",
+) -> int:
+    """How many opening-and-side drills the (filtered) sampler can still produce."""
+    return sum(
+        len(available_sides(line["id"], sampled, side)) for line in in_family(lines, family_id)
+    )
+
+
+def total_draws(
+    lines: Sequence[OpeningLine], *, family_id: str = "all", side: SideFilter = "any"
+) -> int:
+    """How many opening-and-side drills the (filtered) feed holds before any draws."""
+    return len(in_family(lines, family_id)) * len(feed_sides(side))
 
 
 def sample_available_side(
     line_id: str,
     sampled: Mapping[str, int] | None = None,
     rng: Callable[[], float] | None = None,
+    side: SideFilter = "any",
 ) -> Side:
     """Pick a side the opening can still be drawn for; random while both remain."""
-    sides = available_sides(line_id, sampled)
-    return sides[0] if len(sides) == 1 else sample_side(rng)
+    sides = available_sides(line_id, sampled, side)
+    if len(sides) == 1:
+        return sides[0]
+    return sample_side(rng) if side == "any" else side
 
 
 def sample_opening(
     lines: Sequence[OpeningLine],
     *,
     family_id: str = "all",
+    side: SideFilter = "any",
     recent_ids: Sequence[str] = (),
     sampled: Mapping[str, int] | None = None,
     exploration: float = EXPLORATION_MIN,
     rng: Callable[[], float] | None = None,
 ) -> OpeningLine | None:
-    filtered = [
-        line
-        for line in lines
-        if not family_id or family_id == "all" or line["familyId"] == family_id
-    ]
     # Rejecting up front draws from the same distribution as redrawing until a line is
     # accepted, without the unbounded retries; exhausting every line and side yields no
     # pick at all.
-    remaining = available_lines(filtered, sampled)
+    remaining = available_lines(in_family(lines, family_id), sampled, side)
     if not remaining:
         return None
     recent = set(recent_ids)

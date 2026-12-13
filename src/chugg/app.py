@@ -9,19 +9,21 @@ from typing import TypedDict, assert_never, cast
 
 from chugg import dialogs, views
 from chugg.browser import Host, ProxyFactory
-from chugg.catalog import openings
-from chugg.models import LineProgress, Side
-from chugg.progress import now_ms
+from chugg.catalog import families, openings
+from chugg.models import LineProgress, Preferences, Side
+from chugg.progress import DEFAULT_PREFERENCES, now_ms
 from chugg.sampling import (
-    EXPLORATION_MAX,
     EXPLORATION_MIN,
     count_sample,
+    push_recent,
     remaining_draws,
     sample_available_side,
     sample_opening,
     sample_side,
+    total_draws,
+    validate_exploration,
 )
-from chugg.storage import Repository
+from chugg.storage import Repository, Snapshot
 from chugg.trainer import Drill
 from chugg.ui_types import Action, Dialog, Page, Platform, SettingsAction, is_action
 
@@ -49,6 +51,7 @@ class App:
         self.sampled: dict[str, int] = {}
         self.recent_ids: list[str] = []
         self.exploration = EXPLORATION_MIN
+        self.preferences: Preferences = DEFAULT_PREFERENCES.copy()
         self.drill: Drill | None = None
         self.ready = False
         self.dialog: Dialog | None = None
@@ -76,6 +79,8 @@ class App:
         try:
             snapshot = await self.repository.snapshot()
             self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
+            self.exploration, self.recent_ids = snapshot["exploration"], snapshot["recent"]
+            self.preferences = snapshot["preferences"] or DEFAULT_PREFERENCES.copy()
         except Exception:
             self.error = (
                 "Device storage is unavailable. You can practice, but progress may not be saved."
@@ -96,8 +101,17 @@ class App:
                 case "progress":
                     body += views.progress_page(self.progress, self.host.date)
                 case "practice":
+                    family_id, side = self.feed_family, self.preferences["side"]
                     body += views.home(
-                        self.ready, self.exploration, remaining_draws(openings, self.sampled)
+                        self.ready,
+                        self.exploration,
+                        family_id=family_id,
+                        side=side,
+                        remaining=remaining_draws(
+                            openings, self.sampled, family_id=family_id, side=side
+                        ),
+                        total=total_draws(openings, family_id=family_id, side=side),
+                        can_reset=remaining_draws(openings, self.sampled) < total_draws(openings),
                     )
                 case _:
                     assert_never(self.page)
@@ -141,6 +155,12 @@ class App:
             f'<div class="app-shell" data-training="{str(self.drill is not None).lower()}">{body}</div>',
             focus,
         )
+
+    @property
+    def feed_family(self) -> str:
+        # A saved family the catalog no longer has (or an old backup's) means every family.
+        family_id = self.preferences["familyId"]
+        return family_id if any(key == family_id for key, _ in families) else "all"
 
     def offline_view(self) -> str:
         if not self.offline["refresh"] and not self.offline["error"]:
@@ -212,10 +232,27 @@ class App:
 
     async def save_sample(self, line_id: str, side: Side) -> None:
         try:
-            self.sampled = (await self.repository.record_sample(line_id, side))["sampled"]
+            snapshot = await self.repository.record_sample(line_id, side)
+            self.sampled, self.recent_ids = snapshot["sampled"], snapshot["recent"]
         except Exception:
             # The drill continues; this draw is only missing from a future session's tally.
             self.error = "We couldn’t save this draw, so it may come up again after a reload."
+            self.render()
+
+    async def save_recent(self, line_id: str) -> None:
+        try:
+            self.recent_ids = (await self.repository.record_recent(line_id))["recent"]
+        except Exception:
+            # Only the cooldown is affected; the line may simply come up again soon.
+            pass
+
+    async def save_setting(self, write: Coroutine[object, object, Snapshot]) -> None:
+        try:
+            await write
+        except Exception:
+            self.error = (
+                "We couldn’t save this setting on this device, so it may reset after a reload."
+            )
             self.render()
 
     async def reset_history(self) -> None:
@@ -224,6 +261,11 @@ class App:
         except Exception:
             self.error = "We couldn’t clear your sampling history on this device."
         self.render()
+
+    def set_preferences(self, preferences: Preferences) -> None:
+        if preferences != self.preferences:
+            self.preferences = preferences
+            self.spawn(self.save_setting(self.repository.save_preferences(preferences)))
 
     def dispatch_browser(self, action: str, value: str) -> None:
         # JavaScript supplies untyped strings; ignore unknown actions as before.
@@ -244,6 +286,8 @@ class App:
                     if value
                     else sample_opening(
                         openings,
+                        family_id=self.feed_family,
+                        side=self.preferences["side"],
                         recent_ids=self.recent_ids,
                         sampled=self.sampled,
                         exploration=self.exploration,
@@ -259,13 +303,19 @@ class App:
                     # A sampled draw takes a side the line has left; a library pick is
                     # unrestricted because it never counts against the tally.
                     side = (
-                        sample_side() if value else sample_available_side(line["id"], self.sampled)
+                        sample_side()
+                        if value
+                        else sample_available_side(
+                            line["id"], self.sampled, side=self.preferences["side"]
+                        )
                     )
                     self.drill = Drill(line, side)
-                    self.recent_ids = [line["id"], *self.recent_ids][:5]
-                    if not value:
-                        # Only sampled draws count. Choosing a line from the library is
-                        # the user's own pick, not one of ours to retire.
+                    self.recent_ids = push_recent(line["id"], self.recent_ids)
+                    if value:
+                        # Choosing a line from the library is the user's own pick, not one
+                        # of ours to retire; it only joins the cooldown.
+                        self.spawn(self.save_recent(line["id"]))
+                    else:
                         self.sampled = count_sample(line["id"], side, self.sampled)
                         self.spawn(self.save_sample(line["id"], side))
                     self.schedule()
@@ -278,7 +328,18 @@ class App:
                     return
                 if not isfinite(alpha):
                     return
-                self.exploration = min(EXPLORATION_MAX, max(EXPLORATION_MIN, alpha))
+                exploration = validate_exploration(alpha)
+                if exploration != self.exploration:
+                    self.exploration = exploration
+                    self.spawn(self.save_setting(self.repository.save_exploration(exploration)))
+            case "feed-family":
+                if value != "all" and not any(key == value for key, _ in families):
+                    return
+                self.set_preferences({**self.preferences, "familyId": value})
+            case "feed-side":
+                if value not in ("w", "b", "any"):
+                    return
+                self.set_preferences({**self.preferences, "side": value})
             case "reset-history":
                 self.sampled = {}
                 self.recent_ids = []
@@ -364,7 +425,10 @@ class App:
                     "Backup imported. Your newest results and highest completion counts were kept."
                 )
                 try:
-                    self.progress = (await self.repository.snapshot())["progress"]
+                    snapshot = await self.repository.snapshot()
+                    # A backup restores feed filters only when none were saved here.
+                    self.progress = snapshot["progress"]
+                    self.preferences = snapshot["preferences"] or DEFAULT_PREFERENCES.copy()
                 except Exception:
                     self.error = "We couldn’t load your imported progress. Please try again."
             elif action == "persist":

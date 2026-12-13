@@ -10,16 +10,21 @@ from chugg.progress import MAX_COUNT
 from chugg.sampling import (
     EXPLORATION_MAX,
     EXPLORATION_MIN,
+    RECENT_LIMIT,
     SAMPLE_LIMIT,
     SIDES,
     available_lines,
     available_sides,
     count_sample,
+    push_recent,
     remaining_draws,
     sample_available_side,
     sample_key,
     sample_opening,
     sample_side,
+    total_draws,
+    validate_exploration,
+    validate_recent,
     validate_samples,
 )
 
@@ -155,6 +160,59 @@ def test_family_filter_applies_before_exhaustion() -> None:
     lines = [line("a", "x", 5), line("b", "y", 5)]
     assert sample_opening(lines, family_id="x", sampled=spent("a")) is None
     assert sample_opening(lines, family_id="y", sampled=spent("a")) == lines[1]
+
+
+def test_side_filter_limits_draws_to_one_side() -> None:
+    lines = [line("a", "x", 100), line("b", "x", 1)]
+    white_spent = {sample_key("a", "w"): SAMPLE_LIMIT}
+    # Filtered to White, "a" is spent even though its Black side is still fresh.
+    assert available_sides("a", white_spent, "w") == []
+    assert available_sides("a", white_spent, "b") == ["b"]
+    assert available_lines(lines, white_spent, "w") == [lines[1]]
+    for draw in (0.0, 0.5, 0.999):
+        assert sample_opening(lines, side="w", sampled=white_spent, rng=lambda: draw) == lines[1]
+    assert sample_opening(lines, side="b", sampled=white_spent, rng=lambda: 0) == lines[0]
+    assert sample_opening(lines, side="w", sampled=spent("b") | white_spent) is None
+    # The chosen side is always the filtered one; "any" still picks at random.
+    assert sample_available_side("b", {}, rng=lambda: 0, side="b") == "b"
+    assert sample_available_side("a", white_spent, rng=lambda: 0, side="any") == "b"
+    assert sample_available_side("b", {}, rng=lambda: 0.9, side="any") == "b"
+    assert sample_available_side("b", {}, rng=lambda: 0.1, side="any") == "w"
+
+
+def test_feed_totals_follow_the_filters() -> None:
+    lines = [line("a", "x", 5), line("b", "x", 5), line("c", "y", 5)]
+    assert total_draws(lines) == 6
+    assert total_draws(lines, family_id="x") == 4
+    assert total_draws(lines, family_id="x", side="b") == 2
+    assert total_draws(lines, family_id="unknown") == 0
+    tally = {sample_key("a", "w"): SAMPLE_LIMIT, sample_key("c", "b"): SAMPLE_LIMIT}
+    assert remaining_draws(lines, tally) == 4
+    assert remaining_draws(lines, tally, family_id="x") == 3
+    assert remaining_draws(lines, tally, family_id="x", side="w") == 1
+    assert remaining_draws(lines, tally, family_id="y", side="b") == 0
+
+
+def test_saved_exploration_is_clamped_or_reset() -> None:
+    assert validate_exploration(0.5) == 0.5
+    assert validate_exploration(1) == EXPLORATION_MAX
+    assert validate_exploration(7) == EXPLORATION_MAX
+    assert validate_exploration(0) == EXPLORATION_MIN
+    for invalid in (None, "0.5", True, float("nan"), float("inf"), [0.5]):
+        assert validate_exploration(invalid) == EXPLORATION_MIN
+
+
+def test_cooldown_is_saved_newest_first_and_bounded() -> None:
+    recent: list[str] = []
+    for line_id in ["a", "b", "c", "a", "d", "e", "f"]:
+        recent = push_recent(line_id, recent)
+    assert recent == ["f", "e", "d", "a", "c"]
+    assert len(recent) == RECENT_LIMIT
+    with pytest.raises(ValueError):
+        push_recent("", recent)
+    assert validate_recent(["a", "a", "", 3, "b", "c", "d", "e", "f"]) == ["a", "b", "c", "d", "e"]
+    assert validate_recent(None) == []
+    assert validate_recent({"a": 1}) == []
 
 
 def test_available_lines_counts_what_can_still_be_drawn() -> None:

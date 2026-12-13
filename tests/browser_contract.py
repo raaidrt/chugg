@@ -6,7 +6,9 @@ from collections.abc import Awaitable
 from pathlib import Path
 from typing import Protocol
 
+from chugg.app import App
 from chugg.models import DrillResult
+from chugg.sampling import EXPLORATION_MIN
 from chugg.storage import Repository
 
 
@@ -28,8 +30,25 @@ async def run(repository: Repository, controls: Controls) -> str:
             "completedAt": 1700000000000 + index,
         }
 
+    async def reload() -> App:
+        # A fresh controller reading IndexedDB is what a page reload runs.
+        app = App(repository.host, repository.proxy)
+        await app.initialize()
+        return app
+
+    async def settle(app: App) -> None:
+        app.cancel_timer()
+        while app.tasks:
+            await asyncio.gather(*app.tasks, return_exceptions=True)
+
     await controls.reset()
-    assert await repository.snapshot() == {"progress": [], "preferences": None, "sampled": {}}
+    assert await repository.snapshot() == {
+        "progress": [],
+        "preferences": None,
+        "sampled": {},
+        "exploration": EXPLORATION_MIN,
+        "recent": [],
+    }
     await repository.save_preferences({"side": "b", "familyId": "sicilian"})
     assert (await repository.snapshot())["preferences"] == {"side": "b", "familyId": "sicilian"}
     checks.append("Fresh defaults and preferences persist in IndexedDB")
@@ -100,6 +119,38 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert (await repository.snapshot())["sampled"] == {}
     assert len((await repository.snapshot())["progress"]) == 1
     checks.append("Reset clears the sampling history without touching practice progress")
+    await controls.reset()
+    app = await reload()
+    app.dispatch("exploration", "1")
+    await settle(app)
+    assert (await reload()).exploration == 1
+    assert (await repository.snapshot())["exploration"] == 1
+    checks.append("The variety slider survives a reload")
+    app.dispatch("start", "")
+    await settle(app)
+    assert app.drill
+    drawn = app.drill.line["id"]
+    app.dispatch("start", "sicilian-defense-najdorf-variation")
+    await settle(app)
+    recent = (await reload()).recent_ids
+    assert recent[0] == "sicilian-defense-najdorf-variation" and drawn in recent
+    assert sum((await repository.snapshot())["sampled"].values()) == 1
+    checks.append("The recent-line cooldown survives a reload; library picks join it uncounted")
+    app.dispatch("feed-family", "french-defense")
+    app.dispatch("feed-side", "b")
+    await settle(app)
+    feed = await reload()
+    assert feed.preferences == {"side": "b", "familyId": "french-defense"}
+    feed.dispatch("start", "")
+    await settle(feed)
+    assert feed.drill and feed.drill.line["familyId"] == "french-defense"
+    assert feed.drill.side == "b"
+    checks.append("Family and side feed filters persist as preferences and drive new drills")
+    feed.dispatch("reset-history", "")
+    await settle(feed)
+    after = await repository.snapshot()
+    assert after["sampled"] == {} and after["recent"] == [] and after["exploration"] == 1
+    checks.append("Reset clears the cooldown with the history, keeping the slider and filters")
     controls.unavailable(True)
     try:
         for operation in (repository.snapshot(), repository.record(result())):

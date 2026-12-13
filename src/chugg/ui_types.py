@@ -14,6 +14,8 @@ type Action = Literal[
     "progress",
     "start",
     "exploration",
+    "feed-family",
+    "feed-side",
     "reset-history",
     "replay",
     "square",
