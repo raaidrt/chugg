@@ -9,6 +9,31 @@ window.chuggTestControls = {
       request.onsuccess = () => resolve(); request.onerror = () => reject(request.error);
     });
   },
+  // A database as version 1 builds left it: a record without a schedule, and a draw tally.
+  legacy() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('chugg', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        db.createObjectStore('progress', {keyPath: ['lineId', 'side']}).put({lineId: 'italian-main', side: 'w', completions: 1, cleanCompletions: 0, lastCompletedAt: 1700000000000, lastMistakes: 1, lastHints: 0});
+        db.createObjectStore('settings').put({'italian-main:w': 2}, 'sampled');
+      };
+      request.onsuccess = () => { request.result.close(); resolve(); };
+      request.onerror = () => reject(request.error);
+    });
+  },
+  setting(key) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('chugg');
+      request.onsuccess = () => {
+        const db = request.result;
+        const read = db.transaction('settings').objectStore('settings').get(key);
+        read.onsuccess = () => { db.close(); resolve(JSON.stringify(read.result ?? null)); };
+        read.onerror = () => { db.close(); reject(read.error); };
+      };
+      request.onerror = () => reject(request.error);
+    });
+  },
   failWrites(enabled) {
     IDBObjectStore.prototype.put = enabled ? function(...args) {
       if (this.name === 'settings') throw new DOMException('Storage full', 'QuotaExceededError');

@@ -7,9 +7,11 @@ from typing import cast
 
 from chugg.app import App
 from chugg.catalog import openings
-from chugg.sampling import EXPLORATION_MIN, sample_key
+from chugg.progress import now_ms
+from chugg.sampling import EXPLORATION_MIN
+from chugg.schedule import DAY, SKIP_DELAY
 
-SETTINGS = ("preferences", "sampled", "exploration", "recent")
+SETTINGS = ("preferences", "exploration", "recent")
 
 
 class FakeProxy:
@@ -111,7 +113,7 @@ def test_variety_slider_survives_a_reload() -> None:
     asyncio.run(scenario())
 
 
-def test_cooldown_survives_a_reload_and_resets_with_history() -> None:
+def test_cooldown_survives_a_reload() -> None:
     async def scenario() -> None:
         host = FakeHost()
         app = await launch(host)
@@ -124,11 +126,9 @@ def test_cooldown_survives_a_reload_and_resets_with_history() -> None:
         await settle(app)
         reloaded = await launch(host)
         assert reloaded.recent_ids == [picked, first]
-        # Only the sampled draw is tallied; the library pick only joins the cooldown.
-        assert sum(reloaded.sampled.values()) == 1
-        reloaded.dispatch("reset-history", "")
-        await settle(reloaded)
-        assert (await launch(host)).recent_ids == []
+        # Starting a drill is not practice: nothing is recorded until it is completed.
+        assert host.progress == {}
+        assert 'data-action="reset-history"' not in host.markup
 
     asyncio.run(scenario())
 
@@ -144,15 +144,12 @@ def test_feed_filters_are_saved_preferences_that_drive_the_draw() -> None:
         assert host.settings["preferences"] == {"side": "b", "familyId": "sicilian-defense"}
         reloaded = await launch(host)
         sicilian = [row for row in openings if row["familyId"] == "sicilian-defense"]
-        assert f"All {len(sicilian)} drills can still come up." in host.markup
-        for _ in range(len(sicilian)):
+        assert f"{len(sicilian)} new drills to come." in host.markup
+        for _ in range(3 * len(sicilian)):
             reloaded.dispatch("start", "")
             assert reloaded.drill
             assert reloaded.drill.item["meta"]["familyId"] == "sicilian-defense"
             assert reloaded.drill.side == "b"
-        await settle(reloaded)
-        assert sum(reloaded.sampled.values()) == len(sicilian)
-        assert all(key.endswith(":b") for key in reloaded.sampled)
         # Invalid choices are ignored rather than saved.
         reloaded.dispatch("feed-family", "not-a-family")
         reloaded.dispatch("feed-side", "x")
@@ -162,22 +159,107 @@ def test_feed_filters_are_saved_preferences_that_drive_the_draw() -> None:
     asyncio.run(scenario())
 
 
-def test_exhausted_filtered_feed_points_at_reset_or_filters() -> None:
+def stored(line_id: str, side: str, **changes: object) -> dict[str, object]:
+    return {
+        "lineId": line_id,
+        "side": side,
+        "completions": 1,
+        "cleanCompletions": 1,
+        "lastCompletedAt": now_ms() - DAY,
+        "lastMistakes": 0,
+        "lastHints": 0,
+        **changes,
+    }
+
+
+def test_a_fully_practiced_feed_never_runs_out() -> None:
     async def scenario() -> None:
         host = FakeHost()
         sicilian = [row["id"] for row in openings if row["familyId"] == "sicilian-defense"]
-        host.settings["sampled"] = {sample_key(line_id, "w"): 2 for line_id in sicilian}
+        future = now_ms() + 30 * DAY
+        for line_id in sicilian:
+            host.progress[(line_id, "w")] = stored(line_id, "w", box=7, dueAt=future)
         host.settings["preferences"] = {"side": "w", "familyId": "sicilian-defense"}
         app = await launch(host)
-        assert "Every drill in this feed has had its turn" in host.markup
-        app.dispatch("start", "")
-        assert app.drill is None
-        # Widening the feed brings the other side back.
+        assert "all caught up" in host.markup
+        assert 'class="primary-button start-button"' in host.markup
+        assert "disabled" not in host.markup.split('data-action="start"')[1].split(">")[0]
+        for _ in range(10):
+            app.dispatch("start", "")
+            assert app.drill and app.drill.item["id"] in sicilian and app.drill.side == "w"
+        # Widening the feed brings the unseen Black drills in as new ones.
+        app.dispatch("practice", "")
         app.dispatch("feed-side", "any")
         await settle(app)
-        assert "Every drill in this feed" not in host.markup
-        app.dispatch("start", "")
-        assert app.drill and app.drill.side == "b"
+        assert f"{len(sicilian)} new drills to come." in host.markup
+
+    asyncio.run(scenario())
+
+
+def test_completions_schedule_reviews_and_survive_a_reload() -> None:
+    async def scenario() -> None:
+        host = FakeHost()
+        app = await launch(host)
+        assert f"{len(openings) * 2} new drills to come." in host.markup
+        app.dispatch("start", "italian-game-giuoco-piano")
+        assert app.drill
+        drill = app.drill
+        drill.mistakes = 1
+        await app.save(drill)
+        await settle(app)
+        record = next(iter(host.progress.values()))
+        assert record["box"] == 0
+        app.dispatch("practice", "")
+        assert "1 review due and" in host.markup
+        reloaded = await launch(host)
+        assert reloaded.progress[0]["box"] == 0
+        assert "1 review due and" in host.markup
+
+    asyncio.run(scenario())
+
+
+def test_records_saved_before_scheduling_still_resolve() -> None:
+    async def scenario() -> None:
+        host = FakeHost()
+        # Database version 1 records have no schedule; one was missed, one was clean.
+        host.progress[("italian-game-giuoco-piano", "w")] = stored(
+            "italian-game-giuoco-piano", "w", lastMistakes=2, cleanCompletions=0
+        )
+        host.progress[("london-system", "b")] = stored("london-system", "b")
+        app = await launch(host)
+        boxes = {row["lineId"]: row["box"] for row in app.progress}
+        assert boxes == {"italian-game-giuoco-piano": 0, "london-system": 1}
+        assert "2 reviews due and" in host.markup
+        # The next write stores them with their schedule.
+        await app.repository.record_recent("london-system")
+        assert all("dueAt" in row for row in host.progress.values())
+
+    asyncio.run(scenario())
+
+
+def test_skip_defers_a_drill_without_counting_a_miss() -> None:
+    async def scenario() -> None:
+        host = FakeHost()
+        line_id = "italian-game-giuoco-piano"
+        due = now_ms() - DAY
+        host.progress[(line_id, "w")] = stored(line_id, "w", box=3, dueAt=due)
+        app = await launch(host)
+        app.dispatch("start", line_id)
+        assert app.drill
+        app.drill.side = "w"
+        app.dispatch("skip", "")
+        await settle(app)
+        assert app.drill and app.drill.item["id"] != line_id
+        record = host.progress[(line_id, "w")]
+        assert record["box"] == 3 and record["completions"] == 1
+        assert cast(int, record["dueAt"]) >= now_ms() + SKIP_DELAY - 60_000
+        # Skipping a drill that was never completed only moves the feed on.
+        before = dict(host.progress)
+        skipped = app.drill.item["id"]
+        app.dispatch("skip", "")
+        await settle(app)
+        assert host.progress == before
+        assert app.drill and app.drill.item["id"] != skipped
 
     asyncio.run(scenario())
 
@@ -189,7 +271,7 @@ def test_unknown_saved_family_falls_back_to_every_opening() -> None:
         host.settings["preferences"] = {"side": "any", "familyId": "sicilian"}
         app = await launch(host)
         assert app.feed_family == "all"
-        assert f"All {len(openings) * 2} drills can still come up." in host.markup
+        assert f"{len(openings) * 2} new drills to come." in host.markup
 
     asyncio.run(scenario())
 
@@ -197,13 +279,10 @@ def test_unknown_saved_family_falls_back_to_every_opening() -> None:
 def test_corrupt_settings_fall_back_to_defaults() -> None:
     async def scenario() -> None:
         host = FakeHost()
-        host.settings.update(
-            preferences={"side": "sideways"}, exploration="loud", recent=[1, "ok"], sampled=[]
-        )
+        host.settings.update(preferences={"side": "sideways"}, exploration="loud", recent=[1, "ok"])
         app = await launch(host)
         assert app.exploration == EXPLORATION_MIN
         assert app.recent_ids == ["ok"]
         assert app.preferences == {"side": "any", "familyId": "all"}
-        assert app.sampled == {}
 
     asyncio.run(scenario())

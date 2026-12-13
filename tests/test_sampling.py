@@ -6,28 +6,23 @@ import pytest
 
 from chugg.catalog import items
 from chugg.feed import opening_item
-from chugg.models import FeedItem
-from chugg.progress import MAX_COUNT
+from chugg.models import DrillResult, FeedItem, LineProgress, Side
+from chugg.progress import record_result
 from chugg.sampling import (
     EXPLORATION_MAX,
     EXPLORATION_MIN,
     RECENT_LIMIT,
-    SAMPLE_LIMIT,
-    SIDES,
-    available_items,
-    available_sides,
-    count_sample,
+    REVIEW_SHARE,
+    Pick,
+    feed_status,
+    next_drill,
     push_recent,
-    remaining_draws,
-    sample_available_side,
-    sample_item,
-    sample_key,
     sample_side,
-    total_draws,
     validate_exploration,
     validate_recent,
-    validate_samples,
+    variety_pool,
 )
+from chugg.schedule import BOX_INTERVALS, MINUTE
 
 
 def line(identifier: str, family: str, count: float) -> FeedItem:
@@ -50,9 +45,29 @@ def item(identifier: str) -> FeedItem:
     return line(identifier, "x", 1)
 
 
-def spent(*line_ids: str) -> dict[str, int]:
-    """A tally with both sides of each line drawn to the limit."""
-    return {sample_key(row, side): SAMPLE_LIMIT for row in line_ids for side in SIDES}
+def seen(line_id: str, side: Side, box: int, due: int, at: int = 0) -> LineProgress:
+    """A practiced drill sitting in one Leitner box, due at the given time."""
+    return {
+        "lineId": line_id,
+        "side": side,
+        "completions": 1,
+        "cleanCompletions": 1,
+        "lastCompletedAt": at,
+        "lastMistakes": 0,
+        "lastHints": 0,
+        "box": box,
+        "dueAt": due,
+    }
+
+
+def both(line_id: str, box: int, due: int) -> list[LineProgress]:
+    return [seen(line_id, "w", box, due), seen(line_id, "b", box, due)]
+
+
+def sample_item(lines: list[FeedItem], **options: object) -> FeedItem | None:
+    """The item of the feed's next drill with no practice history."""
+    pick = next_drill(lines, now=0, **options)  # pyright: ignore[reportArgumentType]
+    return pick.item if pick else None
 
 
 def seeded() -> Callable[[], float]:
@@ -70,9 +85,9 @@ def frequencies(lines: list[FeedItem], exploration: float = 0.05) -> dict[str, f
     rng = seeded()
     counts: Counter[str] = Counter()
     for _ in range(40000):
-        result = sample_item(lines, exploration=exploration, rng=rng)
+        result = next_drill(lines, exploration=exploration, now=0, rng=rng)
         assert result
-        counts[result["id"]] += 1
+        counts[result.item["id"]] += 1
     return {key: value / 40000 for key, value in counts.items()}
 
 
@@ -126,79 +141,199 @@ def test_popularity_weights_apply_per_opening() -> None:
     assert observed["b-one"] == pytest.approx(share, abs=0.005)
 
 
-def test_filter_cooldown_and_empty_pools() -> None:
+def test_filters_cooldown_and_empty_pools() -> None:
     lines = [line("a", "x", 5), line("b", "x", 0), line("c", "y", 9999)]
     assert sample_item(lines, family_id="x", recent_ids=["a"], rng=lambda: 0) == lines[1]
     assert sample_item(lines, family_id="unknown") is None
     assert sample_item([]) is None
+    # The cooldown yields rather than empty the feed.
     assert sample_item(lines, family_id="x", recent_ids=["a", "b"], rng=lambda: 0) == lines[0]
     # Cooldown removes the recent line's own weight from the pick.
     candidates = [line("a-old", "a", 100), line("a-new", "a", 0), line("b", "b", 100)]
     assert sample_item(candidates, recent_ids=["a-old"], rng=lambda: 0.4) == candidates[2]
 
 
-def test_sampled_lines_are_rejected_until_reset() -> None:
-    lines = [line("a", "x", 100), line("b", "x", 1)]
-    # "a" is retired from both sides, so every draw returns "b" wherever the RNG lands.
+def test_variety_avoids_the_last_family_until_it_is_all_that_is_left() -> None:
+    lines = [line("a1", "a", 1000), line("a2", "a", 1000), line("b1", "b", 1)]
+    # "a2" is far more popular, but "a1" just ran, so the other family comes next.
+    assert variety_pool(lines, ["a1"]) == [lines[2]]
     for draw in (0.0, 0.5, 0.999):
-        assert sample_item(lines, sampled=spent("a"), rng=lambda: draw) == lines[1]
-    # Partial draws still leave a line in the pool.
-    partial = {sample_key("a", side): SAMPLE_LIMIT - 1 for side in SIDES}
-    assert sample_item(lines, sampled=partial, rng=lambda: 0) == lines[0]
-    # Counts above the limit (a shrunken catalog, a tampered store) retire the side too.
-    over = {sample_key("a", side): SAMPLE_LIMIT + 5 for side in SIDES}
-    assert sample_item(lines, sampled=over, rng=lambda: 0) == lines[1]
-    # Exhausting the pool yields no pick at all rather than repeating a line.
-    assert sample_item(lines, sampled=spent("a", "b")) is None
-    assert sample_item(lines, sampled={}) is not None
+        assert sample_item(lines, recent_ids=["a1"], rng=lambda: draw) == lines[2]
+    # Only the most recent item's family is held back, and only while others remain.
+    assert variety_pool(lines, ["b1", "a1"]) == [lines[1]]
+    assert variety_pool(lines, ["a1", "b1"]) == [lines[1]]
+    assert variety_pool(lines, ["a1", "a2", "b1"]) == lines
+    assert variety_pool(lines[:2], ["a1"]) == [lines[1]]
+    # A cooldown id the catalog doesn't know holds nothing back.
+    assert variety_pool(lines, ["gone"]) == lines
 
 
-def test_exhaustion_outranks_the_cooldown() -> None:
-    lines = [line("a", "x", 100), line("b", "x", 100), line("c", "x", 100)]
-    retired = spent("a")
-    # The cooldown yields when it would empty the pool; it never revives a retired line.
-    cooled = ["a", "b", "c"]
-    assert sample_item(lines, recent_ids=cooled, rng=lambda: 0) == lines[0]
-    assert sample_item(lines, recent_ids=cooled, sampled=retired, rng=lambda: 0) == lines[1]
-    # With "a" retired and "b" on cooldown, only "c" is left to draw.
-    assert sample_item(lines, recent_ids=["b"], sampled=retired, rng=lambda: 0.9) == lines[2]
+def test_side_filter_and_fixed_sides() -> None:
+    lines = [line("a", "x", 100)]
+    for draw in (0.0, 0.999):
+        pick = next_drill(lines, side="b", now=0, rng=lambda: draw)
+        assert pick and pick.side == "b"
+    fixed: FeedItem = {**line("p", "x", 1), "kind": "puzzle", "side": "w"}
+    assert next_drill([fixed], side="b", now=0) is None
+    pick = next_drill([fixed], now=0, rng=lambda: 0.9)
+    assert pick and pick.side == "w"
 
 
-def test_family_filter_applies_before_exhaustion() -> None:
+def test_a_new_items_unseen_side_comes_first() -> None:
+    lines = [line("a", "x", 100)]
+    # White is practiced and not due; the drill still left to learn is Black.
+    pick = next_drill(lines, [seen("a", "w", 3, 10**12)], now=0, rng=lambda: 0)
+    assert pick == Pick(lines[0], "b", "new")
+    # Both sides unseen: the side is random.
+    assert {
+        pick.side
+        for draw in (0.1, 0.9)
+        if (pick := next_drill(lines, now=0, rng=iter([0.0, draw]).__next__))
+    } == {"w", "b"}
+
+
+def test_the_feed_never_runs_out() -> None:
     lines = [line("a", "x", 5), line("b", "y", 5)]
-    assert sample_item(lines, family_id="x", sampled=spent("a")) is None
-    assert sample_item(lines, family_id="y", sampled=spent("a")) == lines[1]
+    # Everything practiced, nothing due: the drill closest to due is reviewed early.
+    progress = [*both("a", 4, 5000), seen("b", "w", 2, 3000), seen("b", "b", 5, 9000)]
+    assert next_drill(lines, progress, now=0) == Pick(lines[1], "w", "early")
+    # Only feed filters that match nothing leave the feed empty.
+    assert next_drill(lines, progress, family_id="z", now=0) is None
+    # A long session never sees an exhausted state.
+    rng = Random(4).random
+    recent: list[str] = []
+    history: list[LineProgress] = []
+    for step in range(500):
+        pick = next_drill(items, history, recent_ids=recent, now=step * 30_000, rng=rng)
+        assert pick
+        recent = push_recent(pick.item["id"], recent)
+        history = complete(history, pick, step * 30_000 + 20_000, mistakes=step % 3 == 0)
 
 
-def test_side_filter_limits_draws_to_one_side() -> None:
-    lines = [line("a", "x", 100), line("b", "x", 1)]
-    white_spent = {sample_key("a", "w"): SAMPLE_LIMIT}
-    # Filtered to White, "a" is spent even though its Black side is still fresh.
-    assert available_sides(item("a"), white_spent, "w") == []
-    assert available_sides(item("a"), white_spent, "b") == ["b"]
-    assert available_items(lines, white_spent, "w") == [lines[1]]
+def test_due_reviews_come_first_most_recently_missed_first() -> None:
+    lines = [line("a", "x", 1), line("b", "y", 1), line("c", "z", 1)]
+    progress = [
+        *both("a", 3, 100),
+        *both("b", 0, 500),
+        seen("c", "w", 0, 200),
+        seen("c", "b", 6, 10**12),
+    ]
+    # Nothing new is left, so every pick is a due review: box 0 first, then the oldest due.
+    assert next_drill(lines, progress, now=1000) == Pick(lines[2], "w", "review")
+    assert next_drill(lines, progress, recent_ids=["c"], now=1000) == Pick(lines[1], "w", "review")
+    assert next_drill(lines, progress, recent_ids=["c", "b"], now=1000) == Pick(
+        lines[0], "w", "review"
+    )
+    # Not yet due is not a review.
+    assert next_drill(lines, progress, recent_ids=["c", "b"], now=50) == Pick(
+        lines[0], "w", "early"
+    )
+
+
+def test_reviews_and_new_drills_are_mixed() -> None:
+    lines = [line("old", "x", 1), line("new", "y", 1)]
+    progress = both("old", 0, 0)
+    assert next_drill(lines, progress, now=10, rng=lambda: REVIEW_SHARE - 0.01) == Pick(
+        lines[0], "w", "review"
+    )
+    pick = next_drill(lines, progress, now=10, rng=lambda: REVIEW_SHARE)
+    assert pick and pick.kind == "new" and pick.item == lines[1]
+    rng = seeded()
+    kinds = Counter(
+        pick.kind for _ in range(10000) if (pick := next_drill(lines, progress, now=10, rng=rng))
+    )
+    assert kinds["review"] / 10000 == pytest.approx(REVIEW_SHARE, abs=0.02)
+
+
+def complete(
+    history: list[LineProgress], pick: Pick, at: int, *, mistakes: bool = False, hints: int = 0
+) -> list[LineProgress]:
+    """Record a finished drill the way the repository does."""
+    key = pick.item["id"], pick.side
+    previous = next((row for row in history if (row["lineId"], row["side"]) == key), None)
+    result: DrillResult = {
+        "lineId": pick.item["id"],
+        "side": pick.side,
+        "mistakes": int(mistakes),
+        "hints": hints,
+        "completedAt": at,
+    }
+    return [row for row in history if (row["lineId"], row["side"]) != key] + [
+        record_result(result, previous)
+    ]
+
+
+def simulate(
+    lines: list[FeedItem], struggles: set[str], drills: int, *, hints: bool = False
+) -> list[str]:
+    """A seeded session, one drill every 30 seconds; ``struggles`` are always missed."""
+    rng = Random(11).random
+    recent: list[str] = []
+    history: list[LineProgress] = []
+    shown: list[str] = []
+    for step in range(drills):
+        now = step * 30_000
+        pick = next_drill(lines, history, side="w", recent_ids=recent, now=now, rng=rng)
+        assert pick
+        shown.append(pick.item["id"])
+        recent = push_recent(pick.item["id"], recent)
+        missed = pick.item["id"] in struggles
+        history = complete(
+            history,
+            pick,
+            now + 20_000,
+            mistakes=missed and not hints,
+            hints=int(missed and hints),
+        )
+    return shown
+
+
+def gaps(shown: list[str], item_id: str) -> list[int]:
+    positions = [index for index, value in enumerate(shown) if value == item_id]
+    return [later - earlier for earlier, later in zip(positions, positions[1:])]
+
+
+@pytest.mark.parametrize("hints", [False, True], ids=["mistakes", "hints"])
+def test_missed_drills_come_back_sooner_than_clean_recalls(hints: bool) -> None:
+    lines = [line(f"l{index}", f"f{index % 4}", 10) for index in range(30)]
+    shown = simulate(lines, {"l0"}, 300, hints=hints)
+    counts = Counter(shown)
+    # Missed every time, "l0" returns every few drills: only the cooldown spaces it out.
+    assert max(gaps(shown, "l0")) <= 10
+    clean = [f"l{index}" for index in range(1, 30)]
+    assert counts["l0"] > 3 * max(counts[item_id] for item_id in clean)
+    # Every line recalled cleanly waits longer than the missed line ever does.
+    assert min(gap for item_id in clean for gap in gaps(shown, item_id)) > max(gaps(shown, "l0"))
+
+
+def test_a_clean_recall_waits_longer_than_a_miss() -> None:
+    lines = [line("missed", "x", 1), line("clean", "y", 1), line("other", "z", 1)]
+    start = 1_000_000
+    history: list[LineProgress] = []
+    history = complete(history, Pick(lines[0], "w", "new"), start, mistakes=True)
+    history = complete(history, Pick(lines[1], "w", "new"), start)
+    history = complete(history, Pick(lines[2], "w", "new"), start)
+    by_id = {row["lineId"]: row for row in history}
+    assert by_id["missed"]["dueAt"] == start
+    assert by_id["clean"]["dueAt"] == start + BOX_INTERVALS[1]
+    # A minute later only the missed drill is due, so it is the one reviewed.
     for draw in (0.0, 0.5, 0.999):
-        assert sample_item(lines, side="w", sampled=white_spent, rng=lambda: draw) == lines[1]
-    assert sample_item(lines, side="b", sampled=white_spent, rng=lambda: 0) == lines[0]
-    assert sample_item(lines, side="w", sampled=spent("b") | white_spent) is None
-    # The chosen side is always the filtered one; "any" still picks at random.
-    assert sample_available_side(item("b"), {}, rng=lambda: 0, side="b") == "b"
-    assert sample_available_side(item("a"), white_spent, rng=lambda: 0, side="any") == "b"
-    assert sample_available_side(item("b"), {}, rng=lambda: 0.9, side="any") == "b"
-    assert sample_available_side(item("b"), {}, rng=lambda: 0.1, side="any") == "w"
+        assert next_drill(lines, history, side="w", now=start + MINUTE, rng=lambda: draw) == Pick(
+            lines[0], "w", "review"
+        )
+    assert feed_status(lines, history, side="w", now=start + MINUTE) == (1, 0)
+    assert feed_status(lines, history, side="w", now=start + BOX_INTERVALS[1]) == (3, 0)
 
 
-def test_feed_totals_follow_the_filters() -> None:
+def test_feed_status_counts_due_and_new_drills_for_the_filters() -> None:
     lines = [line("a", "x", 5), line("b", "x", 5), line("c", "y", 5)]
-    assert total_draws(lines) == 6
-    assert total_draws(lines, family_id="x") == 4
-    assert total_draws(lines, family_id="x", side="b") == 2
-    assert total_draws(lines, family_id="unknown") == 0
-    tally = {sample_key("a", "w"): SAMPLE_LIMIT, sample_key("c", "b"): SAMPLE_LIMIT}
-    assert remaining_draws(lines, tally) == 4
-    assert remaining_draws(lines, tally, family_id="x") == 3
-    assert remaining_draws(lines, tally, family_id="x", side="w") == 1
-    assert remaining_draws(lines, tally, family_id="y", side="b") == 0
+    progress = [seen("a", "w", 0, 0), seen("a", "b", 3, 500), seen("c", "b", 1, 100)]
+    assert feed_status(lines, [], now=0) == (0, 6)
+    assert feed_status(lines, progress, now=100) == (2, 3)
+    assert feed_status(lines, progress, now=1000) == (3, 3)
+    assert feed_status(lines, progress, family_id="x", now=100) == (1, 2)
+    assert feed_status(lines, progress, family_id="x", side="b", now=100) == (0, 1)
+    assert feed_status(lines, progress, family_id="unknown", now=100) == (0, 0)
 
 
 def test_saved_exploration_is_clamped_or_reset() -> None:
@@ -223,32 +358,6 @@ def test_cooldown_is_saved_newest_first_and_bounded() -> None:
     assert validate_recent({"a": 1}) == []
 
 
-def test_available_items_counts_what_can_still_be_drawn() -> None:
-    lines = [line("a", "x", 5), line("b", "x", 5), line("c", "x", 5)]
-    assert available_items(lines) == lines
-    assert available_items(lines, {}) == lines
-    assert available_items(lines, {sample_key("a", "w"): SAMPLE_LIMIT - 1}) == lines
-    # One spent side is not enough to drop a line from the pool.
-    assert available_items(lines, {sample_key("a", "w"): SAMPLE_LIMIT}) == lines
-    assert available_items(lines, spent("a", "c")) == [lines[1]]
-    assert available_items(lines, spent("a", "b", "c")) == []
-    # Unknown ids belong to other catalogs and must not retire anything.
-    assert available_items(lines, spent("gone")) == lines
-
-
-def test_rejection_preserves_the_weighting_of_the_rest() -> None:
-    lines = [line("common", "a", 1000), line("rare", "a", 10), line("retired", "a", 500)]
-    rng = seeded()
-    counts: Counter[str] = Counter()
-    for _ in range(40000):
-        result = sample_item(lines, sampled=spent("retired"), rng=rng)
-        assert result
-        counts[result["id"]] += 1
-    total = 1000**0.7 + 10**0.7
-    assert counts["retired"] == 0
-    assert counts["common"] / 40000 == pytest.approx(0.95 * 1000**0.7 / total + 0.05 / 2, abs=0.005)
-
-
 def test_uniform_fallback_and_invalid_counts() -> None:
     observed = frequencies([line("a", "x", float("nan")), line("b", "x", -2)])
     assert observed["a"] == pytest.approx(0.5, abs=0.005)
@@ -271,177 +380,113 @@ def test_each_pick_seeds_a_fresh_generator(monkeypatch: pytest.MonkeyPatch) -> N
             return 0.5
 
     monkeypatch.setattr("chugg.sampling.Random", FakeRandom)
-    sample_item([line("a", "x", 1)])
+    next_drill([line("a", "x", 1)], now=0)
     sample_side()
     assert len(created) == 2
 
 
 def catalog_sequence(seed: int, exploration: float, draws: int) -> list[str]:
-    # Mirror the app: one seeded generator across picks, five-item line cooldown.
+    # Mirror the app's first session: one seeded generator, five-item cooldown, all new.
     rng = Random(seed).random
     recent: list[str] = []
     names: list[str] = []
     for _ in range(draws):
-        selected = sample_item(items, recent_ids=recent, exploration=exploration, rng=rng)
-        assert selected
-        names.append(selected["title"])
-        recent = [selected["id"], *recent][:5]
+        pick = next_drill(items, recent_ids=recent, exploration=exploration, now=0, rng=rng)
+        assert pick
+        names.append(pick.item["title"])
+        recent = push_recent(pick.item["id"], recent)
     return names
 
 
-def test_seeded_catalog_draws_popular() -> None:
-    assert catalog_sequence(42, EXPLORATION_MIN, 25) == [
+def test_seeded_catalog_draws() -> None:
+    for seed, exploration in ((42, EXPLORATION_MIN), (2025, EXPLORATION_MAX), (7, 0.5)):
+        names = catalog_sequence(seed, exploration, 25)
+        assert names == GOLDEN[seed]
+        # No family runs back to back.
+        family = {row["title"]: row["meta"]["familyId"] for row in items}
+        assert all(family[a] != family[b] for a, b in zip(names, names[1:]))
+
+
+GOLDEN: dict[int, list[str]] = {
+    42: [
         "Caro-Kann Defense: Advance Variation",
-        "Italian Game: Giuoco Piano",
         "Sicilian Defense: Najdorf Variation",
-        "Sicilian Defense: Dragon Variation",
-        "Queen's Gambit Declined: Tarrasch Defense",
-        "Scandinavian Defense: Main Line",
+        "Slav Defense: Czech Variation",
         "Nimzo-Indian Defense: Rubinstein System",
-        "Italian Game: Two Knights Defense",
         "Sicilian Defense: Nyezhmetdinov-Rossolimo Attack",
+        "Ruy Lopez: Morphy Defense",
         "Italian Game: Giuoco Piano",
-        "Sicilian Defense: Najdorf Variation",
-        "French Defense: Tarrasch Variation",
-        "Ruy Lopez: Berlin Defense",
-        "Ruy Lopez: Marshall Attack",
         "Caro-Kann Defense: Exchange Variation",
-        "French Defense: Winawer Variation",
         "Sicilian Defense: Najdorf Variation",
-        "Caro-Kann Defense: Advance Variation",
-        "King's Indian Defense: Orthodox Variation",
-        "Italian Game: Giuoco Piano",
-        "Slav Defense: Three Knights Variation",
-        "Scandinavian Defense: Main Line",
-        "Sicilian Defense: Alapin Variation",
-        "Ruy Lopez: Morphy Defense",
-        "Scotch Game: Schmidt Variation",
-    ]
-
-
-def test_seeded_catalog_draws_max_exploration() -> None:
-    assert catalog_sequence(2025, EXPLORATION_MAX, 25) == [
-        "Queen's Gambit Declined: Exchange Variation",
-        "Slav Defense: Exchange Variation",
-        "Caro-Kann Defense: Panov Attack",
-        "Ruy Lopez: Marshall Attack",
-        "Italian Game: Giuoco Piano",
-        "Scotch Game: Göring Gambit",
-        "Queen's Gambit Declined: Exchange Variation",
-        "Italian Game: Two Knights Defense",
-        "Caro-Kann Defense: Classical Variation",
-        "Italian Game: Giuoco Piano, Greco's Attack",
-        "King's Indian Defense: Four Pawns Attack",
-        "London System",
-        "Ruy Lopez: Exchange Variation",
-        "Italian Game: Giuoco Pianissimo",
-        "Italian Game: Two Knights Defense",
-        "Scandinavian Defense: Modern Variation",
         "Nimzo-Indian Defense: Classical Variation",
-        "Sicilian Defense: Alapin Variation",
-        "Sicilian Defense: Dragon Variation",
-        "King's Indian Defense: Orthodox Variation",
-        "London System",
-        "Scotch Game: Classical Variation",
         "Queen's Gambit Declined: Tarrasch Defense",
-        "English Opening: Symmetrical Variation, Four Knights Variation",
-        "French Defense: Advance Variation",
-    ]
-
-
-def test_seeded_catalog_draws_mixed_exploration() -> None:
-    assert catalog_sequence(7, 0.5, 25) == [
         "Sicilian Defense: Closed",
-        "Ruy Lopez: Morphy Defense",
+        "Scotch Game: Schmidt Variation",
+        "Italian Game: Two Knights Defense",
+        "Slav Defense: Three Knights Variation",
         "Queen's Gambit Declined: Exchange Variation",
-        "Italian Game: Two Knights Defense",
-        "Caro-Kann Defense: Panov Attack",
-        "French Defense: Advance Variation",
-        "Italian Game: Giuoco Piano, Greco's Attack",
-        "Caro-Kann Defense: Advance Variation",
-        "Italian Game: Giuoco Pianissimo",
         "French Defense: Exchange Variation",
-        "Italian Game: Two Knights Defense",
+        "Sicilian Defense: Alapin Variation",
+        "Nimzo-Indian Defense: Rubinstein System",
+        "Slav Defense: Exchange Variation",
+        "Caro-Kann Defense: Advance Variation",
         "Ruy Lopez: Morphy Defense",
+        "Italian Game: Two Knights Defense",
+        "Sicilian Defense: Najdorf Variation",
+        "Queen's Gambit Declined: Tarrasch Defense",
+    ],
+    2025: [
+        "Queen's Gambit Declined: Exchange Variation",
+        "Caro-Kann Defense: Classical Variation",
+        "Italian Game: Giuoco Piano",
+        "Queen's Gambit Accepted: Classical Defense",
         "French Defense: Winawer Variation",
         "Nimzo-Indian Defense: Rubinstein System",
-        "Ruy Lopez: Marshall Attack",
-        "Sicilian Defense: Alapin Variation",
-        "Scandinavian Defense: Gubinsky-Melts Defense",
-        "Scotch Game: Schmidt Variation",
-        "Caro-Kann Defense: Classical Variation",
-        "French Defense: Advance Variation",
-        "Scotch Game: Göring Gambit",
-        "Italian Game: Giuoco Pianissimo",
+        "Ruy Lopez: Berlin Defense",
+        "Italian Game: Giuoco Piano, Greco's Attack",
         "Nimzo-Indian Defense: Classical Variation",
-        "Sicilian Defense: Alapin Variation",
+        "Sicilian Defense: Dragon Variation",
+        "London System",
+        "Queen's Gambit Accepted: Classical Defense",
+        "French Defense: Exchange Variation",
+        "Queen's Gambit Declined: Tarrasch Defense",
+        "Ruy Lopez: Marshall Attack",
+        "Italian Game: Giuoco Pianissimo",
+        "Queen's Gambit Declined: Orthodox Defense",
+        "London System",
+        "Sicilian Defense: Accelerated Dragon",
+        "Slav Defense: Exchange Variation",
+        "French Defense: Advance Variation",
+        "Nimzo-Indian Defense: Rubinstein System",
+        "Queen's Gambit Accepted: Classical Defense",
+        "Scandinavian Defense: Main Line",
+        "Queen's Gambit Declined: Orthodox Defense",
+    ],
+    7: [
+        "Sicilian Defense: Closed",
+        "Queen's Gambit Accepted: Classical Defense",
+        "Caro-Kann Defense: Advance Variation",
+        "Italian Game: Giuoco Piano, Greco's Attack",
+        "Ruy Lopez: Exchange Variation",
+        "Italian Game: Two Knights Defense",
+        "French Defense: Winawer Variation",
         "Ruy Lopez: Morphy Defense",
-    ]
-
-
-def test_tally_counts_each_side_separately() -> None:
-    first = count_sample("italian-main", "w", {})
-    assert first == {"italian-main:w": 1}
-    assert count_sample("italian-main", "w", first) == {"italian-main:w": 2}
-    # The same opening from the other side is a different drill with its own count.
-    both = count_sample("italian-main", "b", first)
-    assert both == {"italian-main:w": 1, "italian-main:b": 1}
-    # The source dictionary is never mutated in place; callers hold their own snapshot.
-    assert first == {"italian-main:w": 1}
-    assert count_sample("italian-main", "w", {"italian-main:w": MAX_COUNT}) == {
-        "italian-main:w": MAX_COUNT
-    }
-    with pytest.raises(ValueError, match="Invalid sampled line"):
-        count_sample("not a line id", "w", {})
-
-
-def test_tally_survives_unreadable_storage() -> None:
-    assert validate_samples({"italian-main:w": 2, "italian-main:b": 1.0}) == {
-        "italian-main:w": 2,
-        "italian-main:b": 1,
-    }
-    assert type(validate_samples({"a:w": 2.0})["a:w"]) is int
-    # Anything the sampler could not act on is dropped rather than failing the read.
-    assert validate_samples({"bad id:w": 3, "a:w": -1, "b:w": "2", "c:w": 0}) == {}
-    assert validate_samples({"a:w": MAX_COUNT + 1, "b:w": True}) == {}
-    # Keys without a side predate per-side history and no longer mean anything.
-    assert validate_samples({"italian-main": 2, ":w": 1, "a:x": 1}) == {}
-    unusable: list[object] = [None, [], "sampled", 7]
-    for value in unusable:
-        assert validate_samples(value) == {}
-
-
-def test_a_line_stays_available_until_both_sides_are_spent() -> None:
-    lines = [line("a", "x", 100), line("b", "x", 1)]
-    half = {sample_key("a", "w"): SAMPLE_LIMIT}
-    # White is spent, so "a" can still be drawn — but only as Black.
-    assert available_sides(item("a"), half) == ["b"]
-    assert available_items(lines, half) == lines
-    assert sample_available_side(item("a"), half) == "b"
-    assert sample_item(lines, sampled=half, rng=lambda: 0) == lines[0]
-    # Once both sides are spent the line itself drops out of the pool.
-    assert available_sides(item("a"), spent("a")) == []
-    assert available_items(lines, spent("a")) == [lines[1]]
-    assert sample_item(lines, sampled=spent("a"), rng=lambda: 0) == lines[1]
-    assert sample_item(lines, sampled=spent("a", "b")) is None
-
-
-def test_both_sides_stay_random_while_both_remain() -> None:
-    rng = seeded()
-    drawn = [sample_available_side(item("a"), {}, rng) for _ in range(10000)]
-    assert 0.48 < drawn.count("w") / 10000 < 0.52
-    # With one side left there is nothing to randomize.
-    assert {
-        sample_available_side(item("a"), {sample_key("a", "b"): SAMPLE_LIMIT}) for _ in range(20)
-    } == ({"w"})
-
-
-def test_remaining_draws_counts_openings_and_sides() -> None:
-    lines = [line("a", "x", 5), line("b", "x", 5)]
-    assert remaining_draws(lines) == remaining_draws(lines, {}) == 4
-    assert remaining_draws(lines, {sample_key("a", "w"): SAMPLE_LIMIT}) == 3
-    assert remaining_draws(lines, {sample_key("a", "w"): SAMPLE_LIMIT - 1}) == 4
-    assert remaining_draws(lines, spent("a")) == 2
-    assert remaining_draws(lines, spent("a", "b")) == 0
-    # Unknown ids belong to other catalogs and must not retire anything.
-    assert remaining_draws(lines, spent("gone")) == 4
+        "Queen's Gambit Declined: Orthodox Defense",
+        "Caro-Kann Defense: Exchange Variation",
+        "Scotch Game: Göring Gambit",
+        "Nimzo-Indian Defense: Classical Variation",
+        "Ruy Lopez: Exchange Variation",
+        "Sicilian Defense: Nyezhmetdinov-Rossolimo Attack",
+        "Ruy Lopez: Morphy Defense",
+        "Queen's Gambit Declined: Exchange Variation",
+        "Caro-Kann Defense: Advance Variation",
+        "Italian Game: Giuoco Piano, Greco's Attack",
+        "Slav Defense: Czech Variation",
+        "Sicilian Defense: Closed",
+        "Caro-Kann Defense: Panov Attack",
+        "Nimzo-Indian Defense: Classical Variation",
+        "Sicilian Defense: Najdorf Variation",
+        "Caro-Kann Defense: Exchange Variation",
+        "Slav Defense: Czech Variation",
+    ],
+}

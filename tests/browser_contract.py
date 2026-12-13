@@ -14,6 +14,8 @@ from chugg.storage import Repository
 
 class Controls(Protocol):
     def reset(self) -> Awaitable[None]: ...
+    def legacy(self) -> Awaitable[None]: ...
+    def setting(self, key: str) -> Awaitable[str]: ...
     def failWrites(self, enabled: bool) -> None: ...
     def unavailable(self, enabled: bool) -> None: ...
 
@@ -45,7 +47,6 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert await repository.snapshot() == {
         "progress": [],
         "preferences": None,
-        "sampled": {},
         "exploration": EXPLORATION_MIN,
         "recent": [],
     }
@@ -106,19 +107,26 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert (await repository.snapshot())["progress"] == []
     checks.append("A settings write failure rolls back progress writes in the same transaction")
     await controls.reset()
-    await asyncio.gather(*(repository.record_sample("italian-main", "w") for _ in range(6)))
-    await repository.record_sample("italian-main", "b")
-    await repository.record_sample("sicilian-main", "b")
-    tally = {"italian-main:w": 6, "italian-main:b": 1, "sicilian-main:b": 1}
-    assert (await repository.snapshot())["sampled"] == tally
-    await repository.record(result())
-    await repository.import_text(await repository.export())
-    assert (await repository.snapshot())["sampled"] == tally
-    checks.append("Draws are tallied per side; progress writes and backups leave them intact")
-    assert (await repository.reset_samples())["sampled"] == {}
-    assert (await repository.snapshot())["sampled"] == {}
-    assert len((await repository.snapshot())["progress"]) == 1
-    checks.append("Reset clears the sampling history without touching practice progress")
+    await repository.record({**result(), "mistakes": 1})
+    saved = (await repository.snapshot())["progress"][0]
+    assert saved["box"] == 0 and saved["dueAt"] == saved["lastCompletedAt"]
+    text = await repository.export()
+    assert json.loads(text)["version"] == 2
+    await controls.reset()
+    await repository.import_text(text)
+    assert (await repository.snapshot())["progress"] == [saved]
+    checks.append("Completions save their schedule; version 2 backups carry and restore it")
+    await repository.record_skip("italian-main", "w", 1700000000000)
+    skipped = (await repository.snapshot())["progress"][0]
+    assert skipped["completions"] == 1 and skipped["box"] == 0
+    assert skipped["dueAt"] > saved["dueAt"]
+    checks.append("A skip defers a drill without counting a completion or a miss")
+    await controls.reset()
+    await controls.legacy()
+    upgraded = (await repository.snapshot())["progress"]
+    assert upgraded[0]["box"] == 0 and upgraded[0]["dueAt"] == 1700000000000
+    assert json.loads(await controls.setting("sampled")) is None
+    checks.append("Upgrading a version 1 database keeps its records and drops the draw tally")
     await controls.reset()
     app = await reload()
     app.dispatch("exploration", "1")
@@ -134,8 +142,7 @@ async def run(repository: Repository, controls: Controls) -> str:
     await settle(app)
     recent = (await reload()).recent_ids
     assert recent[0] == "sicilian-defense-najdorf-variation" and drawn in recent
-    assert sum((await repository.snapshot())["sampled"].values()) == 1
-    checks.append("The recent-line cooldown survives a reload; library picks join it uncounted")
+    checks.append("The recent-line cooldown survives a reload, library picks included")
     app.dispatch("feed-family", "french-defense")
     app.dispatch("feed-side", "b")
     await settle(app)
@@ -146,11 +153,6 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert feed.drill and feed.drill.item["meta"]["familyId"] == "french-defense"
     assert feed.drill.side == "b"
     checks.append("Family and side feed filters persist as preferences and drive new drills")
-    feed.dispatch("reset-history", "")
-    await settle(feed)
-    after = await repository.snapshot()
-    assert after["sampled"] == {} and after["recent"] == [] and after["exploration"] == 1
-    checks.append("Reset clears the cooldown with the history, keeping the slider and filters")
     controls.unavailable(True)
     try:
         for operation in (repository.snapshot(), repository.record(result())):

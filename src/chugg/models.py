@@ -1,4 +1,4 @@
-"""Typed domain objects; camel-case keys deliberately preserve the version 1 wire format."""
+"""Typed domain objects; camel-case keys deliberately preserve the backup wire format."""
 
 from typing import Literal, TypedDict
 
@@ -41,7 +41,8 @@ class FeedItem(TypedDict):
     setup: list[str]
     solution: list[list[str]]
     title: str
-    # Filterable labels: family ID and ECO code for openings.
+    # Filterable labels: family ID and ECO code for openings. The first tag is the
+    # item's variety group: the feed avoids serving two drills from one group back to back.
     tags: list[str]
     # Sampling weight: an opening's popularity.
     weight: float
@@ -65,6 +66,10 @@ class LineProgress(TypedDict):
     lastCompletedAt: int
     lastMistakes: int
     lastHints: int
+    # Spaced-repetition schedule (see ``schedule``): the Leitner box and when the drill is
+    # next due, in epoch milliseconds. Records from before scheduling derive both.
+    box: int
+    dueAt: int
 
 
 class Preferences(TypedDict):
@@ -75,7 +80,8 @@ class Preferences(TypedDict):
 
 class Backup(TypedDict):
     app: Literal["chugg"]
-    version: Literal[1]
+    # Version 2 adds the schedule to every record; version 1 backups are upgraded on import.
+    version: Literal[2]
     exportedAt: int
     preferences: Preferences
     progress: list[LineProgress]

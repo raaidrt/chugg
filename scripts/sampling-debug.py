@@ -14,13 +14,13 @@ from math import isfinite, sqrt
 from random import Random
 
 from chugg.catalog import items, openings
-from chugg.sampling import POPULARITY_EXPONENT, sample_item
+from chugg.sampling import POPULARITY_EXPONENT, next_drill
 
 log = logging.getLogger("sampling-debug")
 
 
 def expected_probabilities(exploration: float) -> dict[str, float]:
-    """What weighted_pick intends per line, ignoring the cooldown interaction."""
+    """What weighted_pick intends per line, ignoring the cooldown and family-variety interaction."""
     n = len(openings)
     weights = [max(row["popularity"], 0) ** POPULARITY_EXPONENT for row in openings]
     total = sum(weights)
@@ -39,8 +39,10 @@ def run(seed: int, exploration: float, draws: int, cooldown: bool) -> tuple[Coun
     counts: Counter[str] = Counter()
     violations = 0
     for i in range(draws):
-        selected = sample_item(items, recent_ids=recent, exploration=exploration, rng=rng)
-        assert selected
+        # No progress is recorded, so every pick is a new drill: this isolates the weighting.
+        pick = next_drill(items, recent_ids=recent, exploration=exploration, now=0, rng=rng)
+        assert pick
+        selected = pick.item
         counts[selected["id"]] += 1
         if selected["id"] in recent:
             violations += 1

@@ -3,16 +3,20 @@ let dispatch = () => {};
 let registration;
 let offline = {ready: false, refresh: false, error: false};
 // Keys of the `settings` store; Python validates every value it reads back.
-const SETTINGS = ['preferences', 'sampled', 'exploration', 'recent'];
+const SETTINGS = ['preferences', 'exploration', 'recent'];
 const notify = () => dispatch('offline', JSON.stringify(offline));
 
 function database() {
   return new Promise((resolve, reject) => {
     if (!globalThis.indexedDB) return reject(new Error('Device storage is unavailable. Progress cannot be saved in this browser.'));
-    const request = indexedDB.open('chugg', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('progress', {keyPath: ['lineId', 'side']});
-      request.result.createObjectStore('settings');
+    // Version 2: progress records carry a schedule. Python derives it for version 1 records
+    // when it reads them, so the upgrade only drops the retired per-side draw tally.
+    const request = indexedDB.open('chugg', 2);
+    request.onupgradeneeded = event => {
+      if (event.oldVersion < 1) {
+        request.result.createObjectStore('progress', {keyPath: ['lineId', 'side']});
+        request.result.createObjectStore('settings');
+      } else request.transaction.objectStore('settings').delete('sampled');
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {

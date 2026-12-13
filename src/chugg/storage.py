@@ -7,28 +7,24 @@ from typing import TypedDict, cast
 from chugg.browser import Host, ProxyFactory
 from chugg.models import Backup, DrillResult, LineProgress, Preferences, Side
 from chugg.progress import (
+    BACKUP_VERSION,
     DEFAULT_PREFERENCES,
     merge_progress,
     now_ms,
     parse_backup,
     record_result,
+    skip_progress,
     validate_preferences,
+    with_schedule,
 )
-from chugg.sampling import (
-    count_sample,
-    push_recent,
-    validate_exploration,
-    validate_recent,
-    validate_samples,
-)
+from chugg.sampling import push_recent, validate_exploration, validate_recent
 
 
 class Snapshot(TypedDict):
+    # Results and the spaced-repetition schedule per [itemId, side].
     progress: list[LineProgress]
     # Feed filters; None until the user picks one or a backup restores them.
     preferences: Preferences | None
-    # Draws per line id and side, so rejection sampling can retire a drill already seen.
-    sampled: dict[str, int]
     # The Popular..Random slider value.
     exploration: float
     # Most recently started line ids, newest first, for the cooldown.
@@ -45,9 +41,11 @@ def stored_preferences(value: object) -> Preferences | None:
 def normalize(stored: dict[str, object]) -> Snapshot:
     """Device-local settings are sanitized on every read; bad values fall back to defaults."""
     return {
-        "progress": cast(list[LineProgress], stored.get("progress") or []),
+        # Records written before scheduling (database version 1) derive their schedule.
+        "progress": [
+            with_schedule(row) for row in cast(list[LineProgress], stored.get("progress") or [])
+        ],
         "preferences": stored_preferences(stored.get("preferences")),
-        "sampled": validate_samples(stored.get("sampled")),
         "exploration": validate_exploration(stored.get("exploration")),
         "recent": validate_recent(stored.get("recent")),
     }
@@ -92,26 +90,31 @@ class Repository:
 
         return await self.mutate(apply)
 
-    async def record_sample(self, line_id: str, side: Side) -> Snapshot:
-        """Tally a sampled draw and put it on the cooldown in one transaction."""
-
-        def apply(snapshot: Snapshot) -> Snapshot:
-            return {
-                **snapshot,
-                "sampled": count_sample(line_id, side, snapshot["sampled"]),
-                "recent": push_recent(line_id, snapshot["recent"]),
-            }
-
-        return await self.mutate(apply)
-
     async def record_recent(self, line_id: str) -> Snapshot:
-        """Put a library pick on the cooldown without counting it as a draw."""
+        """Put a just-started item on the cooldown."""
         return await self.mutate(
             lambda snapshot: {**snapshot, "recent": push_recent(line_id, snapshot["recent"])}
         )
 
-    async def reset_samples(self) -> Snapshot:
-        return await self.mutate(lambda snapshot: {**snapshot, "sampled": {}, "recent": []})
+    async def record_skip(self, line_id: str, side: Side, now: int | None = None) -> Snapshot:
+        """Defer a skipped drill without counting a completion or a miss.
+
+        A drill never completed has no schedule to defer; the cooldown already holds it.
+        """
+        at = now_ms() if now is None else now
+
+        def apply(snapshot: Snapshot) -> Snapshot:
+            return {
+                **snapshot,
+                "progress": [
+                    skip_progress(row, at)
+                    if (row["lineId"], row["side"]) == (line_id, side)
+                    else row
+                    for row in snapshot["progress"]
+                ],
+            }
+
+        return await self.mutate(apply)
 
     async def save_preferences(self, preferences: Preferences) -> Snapshot:
         validated = validate_preferences(preferences)
@@ -125,7 +128,7 @@ class Repository:
         snapshot = await self.snapshot()
         backup: Backup = {
             "app": "chugg",
-            "version": 1,
+            "version": BACKUP_VERSION,
             "exportedAt": now_ms(),
             "preferences": snapshot["preferences"] or DEFAULT_PREFERENCES.copy(),
             "progress": snapshot["progress"],
@@ -140,7 +143,7 @@ class Repository:
             for incoming in backup["progress"]:
                 key = incoming["lineId"], incoming["side"]
                 rows[key] = merge_progress(rows.get(key), incoming)
-            # Version 1 backups carry no sampling history; the device keeps its own.
+            # The cooldown and slider are device-local; backups carry neither.
             return {
                 **snapshot,
                 "progress": list(rows.values()),

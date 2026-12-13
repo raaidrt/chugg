@@ -68,37 +68,33 @@ def options(choices: Sequence[tuple[str, str]], selected: str) -> str:
     )
 
 
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def feed_summary(due: int, new: int) -> str:
+    """What the endless feed holds next: due reviews, unseen drills, or neither."""
+    if due and new:
+        return f"{plural(due, 'review')} due and {plural(new, 'new drill')} to come."
+    if due:
+        return f"{plural(due, 'review')} due."
+    if new:
+        return f"{plural(new, 'new drill')} to come."
+    return "You’re all caught up. Chugg will review the drills closest to due."
+
+
 def home(
     ready: bool,
     exploration: float,
     *,
     family_id: str,
     side: SideFilter,
-    remaining: int,
-    total: int,
-    can_reset: bool,
+    due: int,
+    new: int,
 ) -> str:
     percent = round((exploration - EXPLORATION_MIN) / (EXPLORATION_MAX - EXPLORATION_MIN) * 100)
-    # Each opening is a separate drill from each side, and is counted that way.
-    filtered = family_id != "all" or side != "any"
-    status = (
-        "Every drill in this feed has had its turn. Reset or change the filters to see more."
-        if not remaining and filtered
-        else "Every opening has had its turn from both sides. Reset to see them again."
-        if not remaining
-        else f"All {total} drills can still come up."
-        if remaining == total
-        else f"{remaining} of {total} drills left to come up."
-    )
-    start = button(
-        "Start", "start", "primary-button start-button", disabled=not ready or not remaining
-    )
-    reset = button(
-        icon("RotateCcw", 15) + " Reset history",
-        "reset-history",
-        "text-button reset-button",
-        disabled=not ready or not can_reset,
-    )
+    status = feed_summary(due, new)
+    start = button("Start", "start", "primary-button start-button", disabled=not ready)
     disabled = "disabled" if not ready else ""
     family_options = options([("all", "All openings"), *families], family_id)
     side_options = options(SIDE_OPTIONS, side)
@@ -135,7 +131,6 @@ def home(
                 </div>
                 <div class="history-control">
                     <p class="history-status" aria-live="polite">{status}</p>
-                    {reset}
                 </div>
             </div>
         </main>

@@ -870,9 +870,6 @@ body.dragging-piece .square {
   text-wrap: balance;
   color: var(--muted);
 }
-.reset-button:disabled {
-  opacity: 0.45;
-}
 .menu-actions {
   display: grid;
   gap: 8px;

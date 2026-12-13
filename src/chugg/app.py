@@ -14,13 +14,10 @@ from chugg.models import LineProgress, Preferences, Side
 from chugg.progress import DEFAULT_PREFERENCES, now_ms
 from chugg.sampling import (
     EXPLORATION_MIN,
-    count_sample,
+    feed_status,
+    next_drill,
     push_recent,
-    remaining_draws,
-    sample_available_side,
-    sample_item,
     sample_side,
-    total_draws,
     validate_exploration,
 )
 from chugg.storage import Repository, Snapshot
@@ -48,7 +45,6 @@ class App:
         self.offline: OfflineState = {"ready": False, "refresh": False, "error": False}
         self.page: Page = "practice"
         self.progress: list[LineProgress] = []
-        self.sampled: dict[str, int] = {}
         self.recent_ids: list[str] = []
         self.exploration = EXPLORATION_MIN
         self.preferences: Preferences = DEFAULT_PREFERENCES.copy()
@@ -78,7 +74,7 @@ class App:
         self.render()
         try:
             snapshot = await self.repository.snapshot()
-            self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
+            self.progress = snapshot["progress"]
             self.exploration, self.recent_ids = snapshot["exploration"], snapshot["recent"]
             self.preferences = snapshot["preferences"] or DEFAULT_PREFERENCES.copy()
         except Exception:
@@ -102,16 +98,16 @@ class App:
                     body += views.progress_page(self.progress, self.host.date)
                 case "practice":
                     family_id, side = self.feed_family, self.preferences["side"]
+                    due, new = feed_status(
+                        items, self.progress, family_id=family_id, side=side, now=now_ms()
+                    )
                     body += views.home(
                         self.ready,
                         self.exploration,
                         family_id=family_id,
                         side=side,
-                        remaining=remaining_draws(
-                            items, self.sampled, family_id=family_id, side=side
-                        ),
-                        total=total_draws(items, family_id=family_id, side=side),
-                        can_reset=remaining_draws(items, self.sampled) < total_draws(items),
+                        due=due,
+                        new=new,
                     )
                 case _:
                     assert_never(self.page)
@@ -230,15 +226,6 @@ class App:
             self.error = "Your line is complete, but we couldn’t save this result. Export a backup from Settings if device storage is full."
         self.render()
 
-    async def save_sample(self, line_id: str, side: Side) -> None:
-        try:
-            snapshot = await self.repository.record_sample(line_id, side)
-            self.sampled, self.recent_ids = snapshot["sampled"], snapshot["recent"]
-        except Exception:
-            # The drill continues; this draw is only missing from a future session's tally.
-            self.error = "We couldn’t save this draw, so it may come up again after a reload."
-            self.render()
-
     async def save_recent(self, line_id: str) -> None:
         try:
             self.recent_ids = (await self.repository.record_recent(line_id))["recent"]
@@ -255,12 +242,39 @@ class App:
             )
             self.render()
 
-    async def reset_history(self) -> None:
+    async def save_skip(self, line_id: str, side: Side) -> None:
         try:
-            self.sampled = (await self.repository.reset_samples())["sampled"]
+            self.progress = (await self.repository.record_skip(line_id, side))["progress"]
         except Exception:
-            self.error = "We couldn’t clear your sampling history on this device."
-        self.render()
+            # Only the schedule is affected; the drill may simply come up again sooner.
+            pass
+
+    def start_drill(self, item_id: str = "") -> bool:
+        """Start a library pick, or the feed's next drill; False if there is nothing to start."""
+        if item_id:
+            item = items_by_id.get(item_id)
+            if not item:
+                return False
+            # A library pick is the user's own choice: any side, and no feed filters.
+            side = item["side"] or sample_side()
+        else:
+            pick = next_drill(
+                items,
+                self.progress,
+                family_id=self.feed_family,
+                side=self.preferences["side"],
+                recent_ids=self.recent_ids,
+                exploration=self.exploration,
+                now=now_ms(),
+            )
+            if not pick:
+                return False
+            item, side = pick.item, pick.side
+        self.drill = Drill(item, side)
+        self.recent_ids = push_recent(item["id"], self.recent_ids)
+        self.spawn(self.save_recent(item["id"]))
+        self.schedule()
+        return True
 
     def set_preferences(self, preferences: Preferences) -> None:
         if preferences != self.preferences:
@@ -281,46 +295,26 @@ class App:
                 self.drill, self.dialog, self.page = None, None, action
                 self.host.scroll()
             case "start":
-                item = (
-                    items_by_id.get(value)
-                    if value
-                    else sample_item(
-                        items,
-                        family_id=self.feed_family,
-                        side=self.preferences["side"],
-                        recent_ids=self.recent_ids,
-                        sampled=self.sampled,
-                        exploration=self.exploration,
-                    )
-                )
-                if not item:
+                if not self.start_drill(value):
                     if value:
                         return
-                    # Every item has been drawn its limit: send them home to reset.
+                    # Only feed filters matching no item at all leave nothing to start.
                     self.cancel_timer()
                     self.drill = None
-                else:
-                    # A sampled draw takes a side the item has left; a library pick is
-                    # unrestricted because it never counts against the tally. Items with a
-                    # fixed side are always played from it.
-                    side = (
-                        item["side"] or sample_side()
-                        if value
-                        else sample_available_side(
-                            item, self.sampled, side=self.preferences["side"]
-                        )
-                    )
-                    self.drill = Drill(item, side)
-                    self.recent_ids = push_recent(item["id"], self.recent_ids)
-                    if value:
-                        # Choosing a line from the library is the user's own pick, not one
-                        # of ours to retire; it only joins the cooldown.
-                        self.spawn(self.save_recent(item["id"]))
-                    else:
-                        self.sampled = count_sample(item["id"], side, self.sampled)
-                        self.spawn(self.save_sample(item["id"], side))
-                    self.schedule()
                 self.dialog, self.page = None, "practice"
+                self.host.scroll()
+            case "skip":
+                # Moving on to the feed's next drill (a hook for swipe-to-skip). Leaving
+                # an unfinished drill defers it without counting a completion or a miss.
+                drill = self.drill
+                if not drill:
+                    return
+                if not drill.done:
+                    self.spawn(self.save_skip(drill.item["id"], drill.side))
+                if not self.start_drill():
+                    self.cancel_timer()
+                    self.drill = None
+                self.dialog = None
                 self.host.scroll()
             case "exploration":
                 try:
@@ -341,10 +335,6 @@ class App:
                 if value not in ("w", "b", "any"):
                     return
                 self.set_preferences({**self.preferences, "side": value})
-            case "reset-history":
-                self.sampled = {}
-                self.recent_ids = []
-                self.spawn(self.reset_history())
             case "replay":
                 if self.drill:
                     self.drill = Drill(self.drill.item, self.drill.side, introducing=False)
