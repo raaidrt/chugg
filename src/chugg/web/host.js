@@ -136,7 +136,10 @@ window.chuggHost = {
   async update() {
     if (registration?.waiting) registration.waiting.postMessage({type: 'SKIP_WAITING'});
     else await registration?.update();
-  }
+  },
+  // shell.js replaces these when it is playing the first drill (see shell.py).
+  claim: () => 'null',
+  prepare: () => {}
 };
 /* Piece dragging: a press that travels beyond a small threshold starts a drag, while taps
    keep reaching the click path unchanged. The host only reports the squares involved;
@@ -243,8 +246,13 @@ window.addEventListener('offline', () => dispatch('online', 'false'));
 export async function registerOffline() {
   if (!('serviceWorker' in navigator)) {offline.error = true; notify(); return;}
   let reloading = false;
+  let controller = navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!reloading) { reloading = true; location.reload(); }
+    // Reload only when an update replaces a running worker. A first install just takes
+    // control of this page, which is already current; reloading it would end the drill.
+    const replaced = Boolean(controller);
+    controller = navigator.serviceWorker.controller;
+    if (replaced && !reloading) { reloading = true; location.reload(); }
   });
   try {
     registration = await navigator.serviceWorker.register(new URL('sw.js', import.meta.url), {scope: './'});

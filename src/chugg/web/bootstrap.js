@@ -1,6 +1,12 @@
 import {registerOffline} from './host.js';
+// The shell renders and plays the first drill now; Python takes over once it has booted.
+import {idle} from './shell.js';
 
 try {
+  // From the offline cache, Python's start-up is CPU-bound and briefly blocks the page; wait
+  // until the shell's board is waiting for the player. A first visit is network-bound, so it
+  // starts downloading at once.
+  if (navigator.serviceWorker?.controller) await idle;
   await import('./runtime/pyodide.js');
   const {loadPyodide} = globalThis;
   const runtime = await loadPyodide({indexURL: new URL('./runtime/', import.meta.url).href});
