@@ -37,9 +37,32 @@ uv run chugg preview
 - `app.py`, `views.py`, `dialogs.py`: Python controller and HTML presentation using the existing design and copy.
 - `browser.py`, `storage.py`: typed browser boundary and atomic IndexedDB repository.
 - `web/host.js`: browser primitives for DOM events, transactions, downloads, and service-worker registration. `web/bootstrap.js` loads Python; `web/sw.js` implements the browser-required service worker. These small platform adapters contain no chess, sampling, backup-validation, or UI-rendering rules.
+- `shell.py`, `web/shell.js`: the first-drill shell that plays one pre-computed drill while Python boots (see [First load](#first-load)). Python computes its boards, legal moves, and hints; the JavaScript only compares strings and mirrors the trainer markup.
 - `build.py`, `cli.py`, `catalog_build.py`, `classifier.py`, `icons.py`: Python build, preview, and asset tools.
 
-The service worker precaches the entire distribution, including Python and its source archive. Initial assets total approximately **13.2 MiB before HTTP compression**, larger than the former JavaScript app. Subsequent cached loads and drills work without a network. Installation alone does not confirm that caching finished.
+The service worker precaches the entire distribution, including Python and its source archive. Initial assets total approximately **13.3 MiB before HTTP compression**, larger than the former JavaScript app. Subsequent cached loads and drills work without a network. Installation alone does not confirm that caching finished.
+
+## First load
+
+**Decision ([#3](https://github.com/raaidrt/chugg/issues/3)): keep Pyodide, and play the first drill before Python boots.** The interpreter still downloads on a first visit, but in the background, while the first board is already on screen and playable.
+
+- **Why not move the chess logic to JavaScript?** Every rule, the sampler, storage validation, and all views are Python with golden tests against the former app. A JavaScript rewrite would replace most of the app to fix one moment of it. Option 2 fixes that moment and leaves everything else where it is.
+- **How it works.** `index.html` already contains the ready home screen and, inlined as JSON (about 14 KiB gzipped), one drill: each ply's board, its legal moves, and the expected move's SAN, all computed by `shell.py` with python-chess at build time. `web/shell.js` (no dependencies) enables **Start**, plays that drill with the same markup as `views.trainer`, and queues anything it can't do yet (menus, the library, the next draw). Once Python has booted and read device storage, it claims the shell's state, rebuilds the same `Drill` (moves, selection, mistakes, hints), counts the draw exactly as if it had made it, then renders. The DOM morph finds nothing to change, so the handoff is invisible. The last tap the shell couldn't handle is replayed then.
+- **Which drill.** A first visit gets the line a fresh sampler is likeliest to draw (the most popular one) with a random side. After that, whenever the history changes, Python draws the *next* visit's first drill with the real sampler (popularity, variety slider, retirement, and cooldown all apply) and saves it, with the home screen, in `localStorage`. Lines where a promotion is possible are left to Python, since the shell has no promotion picker; no catalog line has one today.
+- **What it costs.** The first visit still downloads the whole runtime, so data use is unchanged, and python-chess's GPL-3.0-or-later still ships. The shell duplicates the trainer's markup and its message rules; `tests/test_shell.py` checks the pre-computed data against Python's rules, and `scripts/first-board-timing.cjs` checks that the handoff leaves the board unchanged.
+- **Service worker.** A first install no longer reloads the page when the worker takes control, which used to end a drill in progress; only an update does.
+
+Measured with `scripts/first-board-timing.cjs` against `chugg preview`: headless Chromium, a 390 × 844 mobile viewport, Chrome's **Fast 4G** preset (9 Mbit/s, 165 ms latency) and 4× CPU throttling. The page taps Start the moment it is enabled, so "board" includes the one-second opening-name reveal before every drill.
+
+| Median of 3 runs | Before, cold | After, cold | Before, cached | After, cached |
+|---|---:|---:|---:|---:|
+| **Start** enabled | 27.8 s | **0.49 s** | 11.6 s | **0.24 s** |
+| First board on screen | 29.0 s | **1.60 s** | 12.8 s | **1.33 s** |
+| Board accepts a move (+0.65 s reply when playing Black) | 29.0 s | **2.19 s** | 13.3 s | **1.92 s** |
+| Python running | 27.6 s | 27.3 s | 11.5 s | 13.3 s |
+| Downloaded before the first board | 13.1 MiB | **251 KiB** | 0 | 0 |
+
+Without CPU throttling (one run each), the first board appears at 18.3 s → 1.65 s cold and 2.87 s → 1.08 s cached. The remaining cost is Python's start-up itself: once its files are local, it blocks the main thread for about 10 s at 4× (2 s unthrottled), so taps during that stretch wait. From the cache, `bootstrap.js` defers it until the shell's board is waiting for the player's move; on a first visit it simply lands whenever the download finishes. Running Python in a worker would remove it, but the DOM and IndexedDB boundary is synchronous today.
 
 ## What is included
 

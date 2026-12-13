@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from typing import TypedDict, assert_never, cast
 
-from chugg import dialogs, views
+from chugg import dialogs, shell, views
 from chugg.browser import Host, ProxyFactory
 from chugg.catalog import openings
 from chugg.models import LineProgress, Side
@@ -62,9 +62,11 @@ class App:
         self.platform: Platform = "android" if self.environment["android"] else "iphone"
         self.tasks: set[asyncio.Task[None]] = set()
         self.timer: asyncio.Task[None] | None = None
-        # Keep the callback alive for the lifetime of the application.
+        # The sampler state the next visit's first drill was last drawn from.
+        self.prepared = ""
+        # Keep the callback alive for the lifetime of the application. It is bound only
+        # once Python takes over from the first-drill shell, which owns events until then.
         self.callback = proxy(self.dispatch_browser)
-        host.bind(self.callback)
 
     def spawn(self, coroutine: Coroutine[object, object, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(coroutine)
@@ -73,7 +75,6 @@ class App:
         return task
 
     async def initialize(self) -> None:
-        self.render()
         try:
             snapshot = await self.repository.snapshot()
             self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
@@ -85,7 +86,45 @@ class App:
                 "Device storage is unavailable. You can practice, but progress may not be saved."
             )
         self.ready = True
+        # The shell kept the page live while Python booted; continue exactly where it is.
+        state = shell.parse(self.host.claim())
+        if state:
+            self.adopt(state)
+        self.host.bind(self.callback)
         self.render()
+        if state:
+            if state.get("exploration") is not None:
+                self.dispatch("exploration", state.get("exploration") or "")
+            for action, value in state["queue"]:
+                self.dispatch_browser(action, value)
+
+    def adopt(self, state: shell.ShellState) -> None:
+        found = shell.drawn_line(state, openings)
+        if not found:
+            return
+        line, side = found
+        # The shell's draw counts exactly like one made here when Start was pressed.
+        self.sampled = count_sample(line["id"], side, self.sampled)
+        self.recent_ids = push_recent(line["id"], self.recent_ids)
+        self.spawn(self.save_sample(line["id"], side))
+        self.drill = shell.adopt(state, line, side)
+        self.schedule(state["delay"])
+
+    def prepare_next(self) -> None:
+        """Draw the next visit's first drill now, so the shell can play it before Python boots."""
+        key = json.dumps([self.sampled, self.recent_ids, self.exploration], sort_keys=True)
+        if not self.ready or key == self.prepared:
+            return
+        self.prepared = key
+        line = sample_opening(
+            openings,
+            recent_ids=self.recent_ids,
+            sampled=self.sampled,
+            exploration=self.exploration,
+        )
+        side = sample_available_side(line["id"], self.sampled) if line else "w"
+        remaining = remaining_draws(openings, self.sampled)
+        self.host.prepare(json.dumps(shell.prepared(line, side, self.exploration, remaining)))
 
     def render(self, focus: str = "") -> None:
         body = "" if self.drill or self.page == "practice" else views.header()
@@ -145,6 +184,7 @@ class App:
             f'<div class="app-shell" data-training="{str(self.drill is not None).lower()}">{body}</div>',
             focus,
         )
+        self.prepare_next()
 
     def offline_view(self) -> str:
         if not self.offline["refresh"] and not self.offline["error"]:
@@ -172,7 +212,7 @@ class App:
             self.timer.cancel()
             self.timer = None
 
-    def schedule(self) -> None:
+    def schedule(self, delay: float | None = None) -> None:
         self.cancel_timer()
         drill = self.drill
         if not drill:
@@ -182,7 +222,8 @@ class App:
                 drill.reported = True
                 self.spawn(self.save(drill))
         elif drill.introducing or not drill.own_turn:
-            self.timer = self.spawn(self.advance(drill, 1.0 if drill.introducing else 0.65))
+            pause = 1.0 if drill.introducing else 0.65
+            self.timer = self.spawn(self.advance(drill, pause if delay is None else delay))
 
     async def advance(self, drill: Drill, delay: float) -> None:
         await asyncio.sleep(delay)

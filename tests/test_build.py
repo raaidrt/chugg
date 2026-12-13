@@ -6,7 +6,10 @@ from zipfile import ZipFile
 
 import pytest
 
+from chugg import shell
 from chugg.build import ROOT, Runtime, base_path, build
+from chugg.catalog import openings
+from chugg.sampling import EXPLORATION_MIN, SIDES
 
 
 @pytest.mark.parametrize("base", ["/", "/chugg/"])
@@ -16,7 +19,21 @@ def test_static_distribution_is_complete_and_scoped(tmp_path: Path, base: str) -
     assert manifest["id"] == manifest["scope"] == manifest["start_url"] == base
     html = (output / "index.html").read_text()
     assert f'src="{base}bootstrap.js"' in html
-    assert "%BASE_URL%" not in html
+    assert "%BASE_URL%" not in html and "%HOME%" not in html and "%SHELL%" not in html
+    # The first drill's data is inlined, so the shell plays it without another request.
+    prefix = '<script type="application/json" id="chugg-shell">'
+    data = cast(dict[str, object], json.loads(html.split(prefix)[1].split("</script>")[0]))
+    assert (
+        data["release"]
+        == hashlib.sha256(
+            (output / "app.zip").read_bytes() + (output / "shell.js").read_bytes()
+        ).hexdigest()[:16]
+    )
+    total = len(openings) * len(SIDES)
+    assert data["home"] == shell.home(EXPLORATION_MIN, total)
+    # Before any script runs, the controls are visible but disabled.
+    assert f'<div id="root">{shell.home(EXPLORATION_MIN, total, ready=False)}</div>' in html
+    assert base + "shell.js" in (output / "sw.js").read_text()
     worker = (output / "sw.js").read_text()
     assert "__CACHE__" not in worker and "__PREFIX__" not in worker
     for filename in [

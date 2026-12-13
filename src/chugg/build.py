@@ -11,6 +11,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import chess
 
+from chugg import shell
+from chugg.catalog import openings
+from chugg.sampling import EXPLORATION_MIN, SIDES
+
 PACKAGE = Path(__file__).parent
 ROOT = PACKAGE.parents[1]
 
@@ -76,7 +80,20 @@ def build(*, base: str = "/", output: Path | None = None) -> Path:
         if source.is_file():
             shutil.copy2(source, output / source.name)
     archive(output / "app.zip")
-    html = (ROOT / "index.html").read_text().replace("%BASE_URL%", base)
+    # The shell plays the first drill before Python boots; its data is inlined so it needs no
+    # extra request. The release ties next-visit data saved in the browser to this build.
+    release = hashlib.sha256(
+        (output / "app.zip").read_bytes() + (output / "shell.js").read_bytes()
+    ).hexdigest()[:16]
+    data = shell.static(release, openings, EXPLORATION_MIN, len(openings) * len(SIDES))
+    html = (
+        (ROOT / "index.html")
+        .read_text()
+        .replace("%BASE_URL%", base)
+        # Controls stay disabled until a script can answer them.
+        .replace("%HOME%", shell.home(EXPLORATION_MIN, len(openings) * len(SIDES), ready=False))
+        .replace("%SHELL%", shell.script(data))
+    )
     (output / "index.html").write_text(html)
     manifest = {
         "id": base,

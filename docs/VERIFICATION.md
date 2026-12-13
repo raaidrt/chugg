@@ -19,6 +19,16 @@ The initial static payload is approximately 13.2 MiB before HTTP compression bec
 
 Physical iPhone/Android installation and storage eviction have not been exercised in this desktop environment. The existing platform instructions and manifest behavior are preserved. Deployment remains manual and was not triggered by this migration.
 
+## First load (issue #3)
+
+Verified on a devbox on December 13, 2026, with headless Chromium 160 at a 390 × 844 viewport, Chrome's Fast 4G preset, and 4× CPU throttling (`scripts/first-board-timing.cjs`; results in the README):
+
+- A cold load shows a playable board in 1.6 s (2.2 s when playing Black, which waits for White's first reply), down from 29 s; from the service worker, 1.3 s, down from 12.8 s.
+- On every measured handoff, Python's first render left the DOM unchanged (whitespace-insensitive comparison of `#root`). Moves, a selection, a mistake, and its feedback carried over, and Python then accepted the next move.
+- Python counts the shell's draw in the sampling tally and cooldown, and saves the next visit's drill to `localStorage`. A reload played that drill.
+- A tap the shell can't answer (the menu) was answered once Python took over. All 13 browser IndexedDB contracts still pass.
+- Not exercised: physical phones, Safari, and a first visit whose `localStorage` is unavailable (the shell then falls back to the build's drill each time).
+
 ## Previous release
 
 The former React/TypeScript release was verified and deployed on September 11, 2026. Its original source, test suite, and verification record remain in Git history. This migration is a separate commit and does not overwrite that release.
