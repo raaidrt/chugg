@@ -13,8 +13,8 @@ from collections import Counter
 from math import isfinite, sqrt
 from random import Random
 
-from chugg.catalog import openings
-from chugg.sampling import POPULARITY_EXPONENT, sample_opening
+from chugg.catalog import items, openings
+from chugg.sampling import POPULARITY_EXPONENT, sample_item
 
 log = logging.getLogger("sampling-debug")
 
@@ -39,14 +39,14 @@ def run(seed: int, exploration: float, draws: int, cooldown: bool) -> tuple[Coun
     counts: Counter[str] = Counter()
     violations = 0
     for i in range(draws):
-        selected = sample_opening(openings, recent_ids=recent, exploration=exploration, rng=rng)
+        selected = sample_item(items, recent_ids=recent, exploration=exploration, rng=rng)
         assert selected
         counts[selected["id"]] += 1
         if selected["id"] in recent:
             violations += 1
         if cooldown:
             recent = [selected["id"], *recent][:5]
-        log.debug("draw %6d -> %s", i, selected["name"])
+        log.debug("draw %6d -> %s", i, selected["title"])
     return counts, violations
 
 

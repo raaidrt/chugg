@@ -9,7 +9,7 @@ from typing import TypedDict, assert_never, cast
 
 from chugg import dialogs, views
 from chugg.browser import Host, ProxyFactory
-from chugg.catalog import families, openings
+from chugg.catalog import families, items, items_by_id
 from chugg.models import LineProgress, Preferences, Side
 from chugg.progress import DEFAULT_PREFERENCES, now_ms
 from chugg.sampling import (
@@ -18,7 +18,7 @@ from chugg.sampling import (
     push_recent,
     remaining_draws,
     sample_available_side,
-    sample_opening,
+    sample_item,
     sample_side,
     total_draws,
     validate_exploration,
@@ -108,10 +108,10 @@ class App:
                         family_id=family_id,
                         side=side,
                         remaining=remaining_draws(
-                            openings, self.sampled, family_id=family_id, side=side
+                            items, self.sampled, family_id=family_id, side=side
                         ),
-                        total=total_draws(openings, family_id=family_id, side=side),
-                        can_reset=remaining_draws(openings, self.sampled) < total_draws(openings),
+                        total=total_draws(items, family_id=family_id, side=side),
+                        can_reset=remaining_draws(items, self.sampled) < total_draws(items),
                     )
                 case _:
                     assert_never(self.page)
@@ -218,7 +218,7 @@ class App:
             self.progress = (
                 await self.repository.record(
                     {
-                        "lineId": drill.line["id"],
+                        "lineId": drill.item["id"],
                         "side": drill.side,
                         "hints": drill.hints,
                         "mistakes": drill.mistakes,
@@ -281,11 +281,11 @@ class App:
                 self.drill, self.dialog, self.page = None, None, action
                 self.host.scroll()
             case "start":
-                line = (
-                    next((row for row in openings if row["id"] == value), None)
+                item = (
+                    items_by_id.get(value)
                     if value
-                    else sample_opening(
-                        openings,
+                    else sample_item(
+                        items,
                         family_id=self.feed_family,
                         side=self.preferences["side"],
                         recent_ids=self.recent_ids,
@@ -293,31 +293,32 @@ class App:
                         exploration=self.exploration,
                     )
                 )
-                if not line:
+                if not item:
                     if value:
                         return
-                    # Every line has been drawn its limit: send them home to reset.
+                    # Every item has been drawn its limit: send them home to reset.
                     self.cancel_timer()
                     self.drill = None
                 else:
-                    # A sampled draw takes a side the line has left; a library pick is
-                    # unrestricted because it never counts against the tally.
+                    # A sampled draw takes a side the item has left; a library pick is
+                    # unrestricted because it never counts against the tally. Items with a
+                    # fixed side are always played from it.
                     side = (
-                        sample_side()
+                        item["side"] or sample_side()
                         if value
                         else sample_available_side(
-                            line["id"], self.sampled, side=self.preferences["side"]
+                            item, self.sampled, side=self.preferences["side"]
                         )
                     )
-                    self.drill = Drill(line, side)
-                    self.recent_ids = push_recent(line["id"], self.recent_ids)
+                    self.drill = Drill(item, side)
+                    self.recent_ids = push_recent(item["id"], self.recent_ids)
                     if value:
                         # Choosing a line from the library is the user's own pick, not one
                         # of ours to retire; it only joins the cooldown.
-                        self.spawn(self.save_recent(line["id"]))
+                        self.spawn(self.save_recent(item["id"]))
                     else:
-                        self.sampled = count_sample(line["id"], side, self.sampled)
-                        self.spawn(self.save_sample(line["id"], side))
+                        self.sampled = count_sample(item["id"], side, self.sampled)
+                        self.spawn(self.save_sample(item["id"], side))
                     self.schedule()
                 self.dialog, self.page = None, "practice"
                 self.host.scroll()
@@ -346,7 +347,7 @@ class App:
                 self.spawn(self.reset_history())
             case "replay":
                 if self.drill:
-                    self.drill = Drill(self.drill.line, self.drill.side, introducing=False)
+                    self.drill = Drill(self.drill.item, self.drill.side, introducing=False)
                     self.schedule()
             case "square" | "move" | "hint" | "promote" | "cancel-promotion":
                 if not self.drill:

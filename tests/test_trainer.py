@@ -1,8 +1,9 @@
 import chess
 import pytest
 
-from chugg.catalog import openings
-from chugg.models import OpeningLine, Side
+from chugg.catalog import items, openings
+from chugg.feed import main_line, opening_item, start_turn, validate_item
+from chugg.models import FeedItem, Side
 from chugg.trainer import Drill, check_move, notation, player_move_count, position_at
 from chugg.views import trainer
 
@@ -52,7 +53,7 @@ def test_exact_promotion_required() -> None:
 
 @pytest.mark.parametrize("side", ["w", "b"])
 def test_all_drills_complete_for_both_sides(side: Side) -> None:
-    for line in openings:
+    for line in items:
         drill = Drill(line, side)
         assert not drill.own_turn
         drill.select("e2")
@@ -60,7 +61,7 @@ def test_all_drills_complete_for_both_sides(side: Side) -> None:
         drill.introducing = False
         while not drill.done:
             if drill.own_turn:
-                uci = line["moves"][drill.ply]
+                uci = line["solution"][drill.ply][0]
                 drill.select(uci[:2])
                 assert uci[2:4] in drill.destinations
                 drill.select(uci[2:4])
@@ -69,13 +70,12 @@ def test_all_drills_complete_for_both_sides(side: Side) -> None:
             else:
                 drill.reply()
         assert drill.mistakes == drill.hints == 0
-        assert player_move_count(line["moves"], side, drill.ply) == player_move_count(
-            line["moves"], side
-        )
+        assert drill.user_moves(drill.ply) == drill.user_moves()
+        assert drill.user_moves() == player_move_count(main_line(line), side)
 
 
 def test_move_covers_drag_and_drop_paths() -> None:
-    drill = Drill(openings[1], "w", introducing=False)
+    drill = Drill(items[1], "w", introducing=False)
     drill.move("e2", "e2")
     drill.move("zz", "e4")
     drill.move("e7", "e5")
@@ -95,18 +95,20 @@ def test_move_covers_drag_and_drop_paths() -> None:
 
 
 def test_move_opens_promotion_picker() -> None:
-    line: OpeningLine = {
-        "id": "test-promotion",
-        "familyId": "test",
-        "family": "Test",
-        "name": "Test promotion",
-        "eco": "A00",
-        "moves": ["a2a4", "b7b5", "a4b5", "a7a6", "b5a6", "c8b7", "a6b7", "g7g6", "b7a8q"],
-        "popularity": 1.0,
-        "description": "",
-    }
+    line = opening_item(
+        {
+            "id": "test-promotion",
+            "familyId": "test",
+            "family": "Test",
+            "name": "Test promotion",
+            "eco": "A00",
+            "moves": ["a2a4", "b7b5", "a4b5", "a7a6", "b5a6", "c8b7", "a6b7", "g7g6", "b7a8q"],
+            "popularity": 1.0,
+            "description": "",
+        }
+    )
     drill = Drill(line, "w", introducing=False)
-    for uci in line["moves"]:
+    for uci in main_line(line):
         if drill.own_turn:
             drill.move(uci[:2], uci[2:4])
             if drill.promotion:
@@ -118,7 +120,7 @@ def test_move_opens_promotion_picker() -> None:
 
 
 def test_hints_errors_selection_and_odd_endings() -> None:
-    drill = Drill(openings[1], "w", introducing=False)
+    drill = Drill(items[1], "w", introducing=False)
     drill.select("e4")
     assert drill.message == "Pick one of your pieces first."
     drill.select("e2")
@@ -145,7 +147,7 @@ def test_hints_errors_selection_and_odd_endings() -> None:
 
 
 def test_wrong_guess_count_resets_for_the_next_player_move() -> None:
-    drill = Drill(openings[1], "w", introducing=False)
+    drill = Drill(items[1], "w", introducing=False)
     drill.move("d2", "d4")
     assert drill.move_mistakes == 1 and not drill.hint
     drill.move("e2", "e4")
@@ -156,7 +158,7 @@ def test_wrong_guess_count_resets_for_the_next_player_move() -> None:
 
 
 def test_wrong_feedback_and_automatic_hint_render_above_the_board() -> None:
-    drill = Drill(openings[1], "w", introducing=False)
+    drill = Drill(items[1], "w", introducing=False)
     drill.move("d2", "d4")
     first = trainer(drill)
     assert "Wrong line. Try again." in first
@@ -168,3 +170,131 @@ def test_wrong_feedback_and_automatic_hint_render_above_the_board() -> None:
     assert "Wrong line: play e4." in second
     assert "wrong-flash-even" in second
     assert second.count(" hinted") == 2
+
+
+def puzzle(fen: str, setup: list[str], solution: list[list[str]], side: Side) -> FeedItem:
+    return {
+        "id": "test-puzzle",
+        "kind": "puzzle",
+        "fen": fen,
+        "side": side,
+        "setup": setup,
+        "solution": solution,
+        "title": "Test puzzle",
+        "tags": [],
+        "weight": 1.0,
+        "meta": {},
+    }
+
+
+def play_through(drill: Drill) -> None:
+    drill.introducing = False
+    while not drill.done:
+        if drill.own_turn:
+            uci = drill.expected[0]
+            drill.move(uci[:2], uci[2:4])
+            if drill.promotion:
+                drill.attempt(*drill.promotion, uci[4:])
+        else:
+            drill.reply()
+
+
+def test_openings_load_as_feed_items_with_stable_ids() -> None:
+    assert [item["id"] for item in items] == [line["id"] for line in openings]
+    for item, line in zip(items, openings, strict=True):
+        assert item["kind"] == "opening" and item["side"] is None and item["setup"] == []
+        assert item["fen"] == chess.STARTING_FEN
+        assert main_line(item) == line["moves"]
+        assert item["title"] == line["name"] and item["weight"] == line["popularity"]
+        assert line["familyId"] in item["tags"] and item["meta"]["eco"] == line["eco"]
+        validate_item(item)
+
+
+# After 1. e4 e5, White to move: White's setup move is played before Black (the user) acts.
+OPEN_GAME = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+OPEN_GAME_SOLUTION = [["b8c6"], ["f1c4"], ["g7g6", "d8e7"]]
+
+
+@pytest.mark.parametrize(
+    ("fen", "setup", "solution", "side"),
+    [
+        # White to move from the FEN, no setup: the user (White) moves first.
+        ("7k/P7/8/8/8/8/8/7K w - - 0 1", [], [["a7a8q", "a7a8r"]], "w"),
+        # Black to move from the FEN, no setup: the user (Black) moves first.
+        ("4k3/8/8/8/8/8/5q2/K7 b - - 0 40", [], [["f2b2"]], "b"),
+        # White's setup move is auto-played, then Black (the user) answers, and so on.
+        (OPEN_GAME, ["d1h5"], OPEN_GAME_SOLUTION, "b"),
+        # Black's setup move, then White to move; the opponent replies in between.
+        (
+            "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3",
+            ["g8f6"],
+            [["h5f7"]],
+            "w",
+        ),
+    ],
+)
+def test_drill_from_any_position_with_either_side_to_move(
+    fen: str, setup: list[str], solution: list[list[str]], side: Side
+) -> None:
+    item = puzzle(fen, setup, solution, side)
+    validate_item(item)
+    assert start_turn(item) == side
+    drill = Drill(item, side, introducing=False)
+    assert drill.moves == setup and drill.ply == 0
+    assert drill.last_move == (setup[-1] if setup else "")
+    assert drill.own_turn and drill.first_turn == side
+    play_through(drill)
+    assert drill.done and drill.mistakes == 0
+    assert drill.moves == [*setup, *main_line(item)]
+    assert drill.user_moves(drill.ply) == drill.user_moves() == (len(solution) + 1) // 2
+
+
+def test_any_accepted_move_counts_and_black_first_notation() -> None:
+    item = puzzle("7k/P7/8/8/8/8/8/7K w - - 0 1", [], [["a7a8q", "a7a8r"]], "w")
+    drill = Drill(item, "w", introducing=False)
+    drill.attempt("a7", "a8", "r")
+    assert drill.done and drill.mistakes == 0 and drill.moves == ["a7a8r"]
+    assert notation(["f2b2"], "4k3/8/8/8/8/8/5q2/K7 b - - 0 40") == "40... Qb2+"
+    assert notation(["d1h5", "b8c6"], OPEN_GAME) == "2. Qh5 Nc6"
+
+
+def test_invalid_items_are_rejected() -> None:
+    with pytest.raises(ValueError, match="Invalid starting position"):
+        validate_item(puzzle("8/8/8/8/8/8/8/8 w - - 0 1", [], [["a1a2"]], "w"))
+    with pytest.raises(ValueError, match="Illegal move"):
+        validate_item(puzzle(chess.STARTING_FEN, ["e2e5"], [["e7e5"]], "b"))
+    with pytest.raises(ValueError, match="Illegal move"):
+        validate_item(puzzle(chess.STARTING_FEN, [], [["e2e4", "zz"]], "w"))
+    with pytest.raises(ValueError, match="accepts no move"):
+        validate_item(puzzle(chess.STARTING_FEN, [], [[]], "w"))
+    with pytest.raises(ValueError, match="Empty solution"):
+        validate_item(puzzle(chess.STARTING_FEN, [], [], "w"))
+
+
+def test_board_is_cached_and_updated_by_push_and_pop(monkeypatch: pytest.MonkeyPatch) -> None:
+    drill = Drill(items[1], "w", introducing=False)
+    board = drill.board
+    assert drill.board is board
+
+    # Any replay would have to build a fresh board; fail loudly if one is made.
+    def no_replay(*_: object, **__: object) -> None:
+        raise AssertionError("The drill replayed its line.")
+
+    monkeypatch.setattr(chess.Board, "__init__", no_replay)
+    monkeypatch.setattr(chess.Board, "reset", no_replay)
+    play = main_line(items[1])
+    drill.move(play[0][:2], play[0][2:4])
+    drill.reply()
+    for _ in range(64):
+        assert drill.board is board
+        _ = (drill.own_turn, drill.destinations, drill.ply, drill.done, drill.hint_san)
+    trainer(drill)
+    assert [move.uci() for move in board.move_stack] == play[:2]
+    drill.take_back()
+    assert drill.board is board and drill.ply == 1 and drill.moves == play[:1]
+    monkeypatch.undo()
+    # Take-backs never undo the setup moves.
+    item = puzzle(OPEN_GAME, ["d1h5"], OPEN_GAME_SOLUTION, "b")
+    setup_drill = Drill(item, "b", introducing=False)
+    setup_drill.take_back()
+    assert setup_drill.moves == ["d1h5"] and setup_drill.own_turn

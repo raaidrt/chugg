@@ -4,8 +4,9 @@ from random import Random
 
 import pytest
 
-from chugg.catalog import openings
-from chugg.models import OpeningLine
+from chugg.catalog import items
+from chugg.feed import opening_item
+from chugg.models import FeedItem
 from chugg.progress import MAX_COUNT
 from chugg.sampling import (
     EXPLORATION_MAX,
@@ -13,14 +14,14 @@ from chugg.sampling import (
     RECENT_LIMIT,
     SAMPLE_LIMIT,
     SIDES,
-    available_lines,
+    available_items,
     available_sides,
     count_sample,
     push_recent,
     remaining_draws,
     sample_available_side,
+    sample_item,
     sample_key,
-    sample_opening,
     sample_side,
     total_draws,
     validate_exploration,
@@ -29,17 +30,24 @@ from chugg.sampling import (
 )
 
 
-def line(identifier: str, family: str, count: float) -> OpeningLine:
-    return {
-        "id": identifier,
-        "familyId": family,
-        "family": family,
-        "popularity": count,
-        "name": identifier,
-        "eco": "A00",
-        "moves": ["e2e4"],
-        "description": "",
-    }
+def line(identifier: str, family: str, count: float) -> FeedItem:
+    return opening_item(
+        {
+            "id": identifier,
+            "familyId": family,
+            "family": family,
+            "popularity": count,
+            "name": identifier,
+            "eco": "A00",
+            "moves": ["e2e4"],
+            "description": "",
+        }
+    )
+
+
+def item(identifier: str) -> FeedItem:
+    """Sides depend only on an item's ID and fixed side, not its content."""
+    return line(identifier, "x", 1)
 
 
 def spent(*line_ids: str) -> dict[str, int]:
@@ -58,11 +66,11 @@ def seeded() -> Callable[[], float]:
     return rng
 
 
-def frequencies(lines: list[OpeningLine], exploration: float = 0.05) -> dict[str, float]:
+def frequencies(lines: list[FeedItem], exploration: float = 0.05) -> dict[str, float]:
     rng = seeded()
     counts: Counter[str] = Counter()
     for _ in range(40000):
-        result = sample_opening(lines, exploration=exploration, rng=rng)
+        result = sample_item(lines, exploration=exploration, rng=rng)
         assert result
         counts[result["id"]] += 1
     return {key: value / 40000 for key, value in counts.items()}
@@ -120,29 +128,29 @@ def test_popularity_weights_apply_per_opening() -> None:
 
 def test_filter_cooldown_and_empty_pools() -> None:
     lines = [line("a", "x", 5), line("b", "x", 0), line("c", "y", 9999)]
-    assert sample_opening(lines, family_id="x", recent_ids=["a"], rng=lambda: 0) == lines[1]
-    assert sample_opening(lines, family_id="unknown") is None
-    assert sample_opening([]) is None
-    assert sample_opening(lines, family_id="x", recent_ids=["a", "b"], rng=lambda: 0) == lines[0]
+    assert sample_item(lines, family_id="x", recent_ids=["a"], rng=lambda: 0) == lines[1]
+    assert sample_item(lines, family_id="unknown") is None
+    assert sample_item([]) is None
+    assert sample_item(lines, family_id="x", recent_ids=["a", "b"], rng=lambda: 0) == lines[0]
     # Cooldown removes the recent line's own weight from the pick.
     candidates = [line("a-old", "a", 100), line("a-new", "a", 0), line("b", "b", 100)]
-    assert sample_opening(candidates, recent_ids=["a-old"], rng=lambda: 0.4) == candidates[2]
+    assert sample_item(candidates, recent_ids=["a-old"], rng=lambda: 0.4) == candidates[2]
 
 
 def test_sampled_lines_are_rejected_until_reset() -> None:
     lines = [line("a", "x", 100), line("b", "x", 1)]
     # "a" is retired from both sides, so every draw returns "b" wherever the RNG lands.
     for draw in (0.0, 0.5, 0.999):
-        assert sample_opening(lines, sampled=spent("a"), rng=lambda: draw) == lines[1]
+        assert sample_item(lines, sampled=spent("a"), rng=lambda: draw) == lines[1]
     # Partial draws still leave a line in the pool.
     partial = {sample_key("a", side): SAMPLE_LIMIT - 1 for side in SIDES}
-    assert sample_opening(lines, sampled=partial, rng=lambda: 0) == lines[0]
+    assert sample_item(lines, sampled=partial, rng=lambda: 0) == lines[0]
     # Counts above the limit (a shrunken catalog, a tampered store) retire the side too.
     over = {sample_key("a", side): SAMPLE_LIMIT + 5 for side in SIDES}
-    assert sample_opening(lines, sampled=over, rng=lambda: 0) == lines[1]
+    assert sample_item(lines, sampled=over, rng=lambda: 0) == lines[1]
     # Exhausting the pool yields no pick at all rather than repeating a line.
-    assert sample_opening(lines, sampled=spent("a", "b")) is None
-    assert sample_opening(lines, sampled={}) is not None
+    assert sample_item(lines, sampled=spent("a", "b")) is None
+    assert sample_item(lines, sampled={}) is not None
 
 
 def test_exhaustion_outranks_the_cooldown() -> None:
@@ -150,34 +158,34 @@ def test_exhaustion_outranks_the_cooldown() -> None:
     retired = spent("a")
     # The cooldown yields when it would empty the pool; it never revives a retired line.
     cooled = ["a", "b", "c"]
-    assert sample_opening(lines, recent_ids=cooled, rng=lambda: 0) == lines[0]
-    assert sample_opening(lines, recent_ids=cooled, sampled=retired, rng=lambda: 0) == lines[1]
+    assert sample_item(lines, recent_ids=cooled, rng=lambda: 0) == lines[0]
+    assert sample_item(lines, recent_ids=cooled, sampled=retired, rng=lambda: 0) == lines[1]
     # With "a" retired and "b" on cooldown, only "c" is left to draw.
-    assert sample_opening(lines, recent_ids=["b"], sampled=retired, rng=lambda: 0.9) == lines[2]
+    assert sample_item(lines, recent_ids=["b"], sampled=retired, rng=lambda: 0.9) == lines[2]
 
 
 def test_family_filter_applies_before_exhaustion() -> None:
     lines = [line("a", "x", 5), line("b", "y", 5)]
-    assert sample_opening(lines, family_id="x", sampled=spent("a")) is None
-    assert sample_opening(lines, family_id="y", sampled=spent("a")) == lines[1]
+    assert sample_item(lines, family_id="x", sampled=spent("a")) is None
+    assert sample_item(lines, family_id="y", sampled=spent("a")) == lines[1]
 
 
 def test_side_filter_limits_draws_to_one_side() -> None:
     lines = [line("a", "x", 100), line("b", "x", 1)]
     white_spent = {sample_key("a", "w"): SAMPLE_LIMIT}
     # Filtered to White, "a" is spent even though its Black side is still fresh.
-    assert available_sides("a", white_spent, "w") == []
-    assert available_sides("a", white_spent, "b") == ["b"]
-    assert available_lines(lines, white_spent, "w") == [lines[1]]
+    assert available_sides(item("a"), white_spent, "w") == []
+    assert available_sides(item("a"), white_spent, "b") == ["b"]
+    assert available_items(lines, white_spent, "w") == [lines[1]]
     for draw in (0.0, 0.5, 0.999):
-        assert sample_opening(lines, side="w", sampled=white_spent, rng=lambda: draw) == lines[1]
-    assert sample_opening(lines, side="b", sampled=white_spent, rng=lambda: 0) == lines[0]
-    assert sample_opening(lines, side="w", sampled=spent("b") | white_spent) is None
+        assert sample_item(lines, side="w", sampled=white_spent, rng=lambda: draw) == lines[1]
+    assert sample_item(lines, side="b", sampled=white_spent, rng=lambda: 0) == lines[0]
+    assert sample_item(lines, side="w", sampled=spent("b") | white_spent) is None
     # The chosen side is always the filtered one; "any" still picks at random.
-    assert sample_available_side("b", {}, rng=lambda: 0, side="b") == "b"
-    assert sample_available_side("a", white_spent, rng=lambda: 0, side="any") == "b"
-    assert sample_available_side("b", {}, rng=lambda: 0.9, side="any") == "b"
-    assert sample_available_side("b", {}, rng=lambda: 0.1, side="any") == "w"
+    assert sample_available_side(item("b"), {}, rng=lambda: 0, side="b") == "b"
+    assert sample_available_side(item("a"), white_spent, rng=lambda: 0, side="any") == "b"
+    assert sample_available_side(item("b"), {}, rng=lambda: 0.9, side="any") == "b"
+    assert sample_available_side(item("b"), {}, rng=lambda: 0.1, side="any") == "w"
 
 
 def test_feed_totals_follow_the_filters() -> None:
@@ -215,17 +223,17 @@ def test_cooldown_is_saved_newest_first_and_bounded() -> None:
     assert validate_recent({"a": 1}) == []
 
 
-def test_available_lines_counts_what_can_still_be_drawn() -> None:
+def test_available_items_counts_what_can_still_be_drawn() -> None:
     lines = [line("a", "x", 5), line("b", "x", 5), line("c", "x", 5)]
-    assert available_lines(lines) == lines
-    assert available_lines(lines, {}) == lines
-    assert available_lines(lines, {sample_key("a", "w"): SAMPLE_LIMIT - 1}) == lines
+    assert available_items(lines) == lines
+    assert available_items(lines, {}) == lines
+    assert available_items(lines, {sample_key("a", "w"): SAMPLE_LIMIT - 1}) == lines
     # One spent side is not enough to drop a line from the pool.
-    assert available_lines(lines, {sample_key("a", "w"): SAMPLE_LIMIT}) == lines
-    assert available_lines(lines, spent("a", "c")) == [lines[1]]
-    assert available_lines(lines, spent("a", "b", "c")) == []
+    assert available_items(lines, {sample_key("a", "w"): SAMPLE_LIMIT}) == lines
+    assert available_items(lines, spent("a", "c")) == [lines[1]]
+    assert available_items(lines, spent("a", "b", "c")) == []
     # Unknown ids belong to other catalogs and must not retire anything.
-    assert available_lines(lines, spent("gone")) == lines
+    assert available_items(lines, spent("gone")) == lines
 
 
 def test_rejection_preserves_the_weighting_of_the_rest() -> None:
@@ -233,7 +241,7 @@ def test_rejection_preserves_the_weighting_of_the_rest() -> None:
     rng = seeded()
     counts: Counter[str] = Counter()
     for _ in range(40000):
-        result = sample_opening(lines, sampled=spent("retired"), rng=rng)
+        result = sample_item(lines, sampled=spent("retired"), rng=rng)
         assert result
         counts[result["id"]] += 1
     total = 1000**0.7 + 10**0.7
@@ -249,7 +257,7 @@ def test_uniform_fallback_and_invalid_counts() -> None:
 @pytest.mark.parametrize("draw", [1, -0.1, float("nan"), float("inf")])
 def test_invalid_rng(draw: float) -> None:
     with pytest.raises(ValueError):
-        sample_opening([line("a", "x", 1)], rng=lambda: draw)
+        sample_item([line("a", "x", 1)], rng=lambda: draw)
 
 
 def test_each_pick_seeds_a_fresh_generator(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,7 +271,7 @@ def test_each_pick_seeds_a_fresh_generator(monkeypatch: pytest.MonkeyPatch) -> N
             return 0.5
 
     monkeypatch.setattr("chugg.sampling.Random", FakeRandom)
-    sample_opening([line("a", "x", 1)])
+    sample_item([line("a", "x", 1)])
     sample_side()
     assert len(created) == 2
 
@@ -274,9 +282,9 @@ def catalog_sequence(seed: int, exploration: float, draws: int) -> list[str]:
     recent: list[str] = []
     names: list[str] = []
     for _ in range(draws):
-        selected = sample_opening(openings, recent_ids=recent, exploration=exploration, rng=rng)
+        selected = sample_item(items, recent_ids=recent, exploration=exploration, rng=rng)
         assert selected
-        names.append(selected["name"])
+        names.append(selected["title"])
         recent = [selected["id"], *recent][:5]
     return names
 
@@ -407,24 +415,24 @@ def test_a_line_stays_available_until_both_sides_are_spent() -> None:
     lines = [line("a", "x", 100), line("b", "x", 1)]
     half = {sample_key("a", "w"): SAMPLE_LIMIT}
     # White is spent, so "a" can still be drawn — but only as Black.
-    assert available_sides("a", half) == ["b"]
-    assert available_lines(lines, half) == lines
-    assert sample_available_side("a", half) == "b"
-    assert sample_opening(lines, sampled=half, rng=lambda: 0) == lines[0]
+    assert available_sides(item("a"), half) == ["b"]
+    assert available_items(lines, half) == lines
+    assert sample_available_side(item("a"), half) == "b"
+    assert sample_item(lines, sampled=half, rng=lambda: 0) == lines[0]
     # Once both sides are spent the line itself drops out of the pool.
-    assert available_sides("a", spent("a")) == []
-    assert available_lines(lines, spent("a")) == [lines[1]]
-    assert sample_opening(lines, sampled=spent("a"), rng=lambda: 0) == lines[1]
-    assert sample_opening(lines, sampled=spent("a", "b")) is None
+    assert available_sides(item("a"), spent("a")) == []
+    assert available_items(lines, spent("a")) == [lines[1]]
+    assert sample_item(lines, sampled=spent("a"), rng=lambda: 0) == lines[1]
+    assert sample_item(lines, sampled=spent("a", "b")) is None
 
 
 def test_both_sides_stay_random_while_both_remain() -> None:
     rng = seeded()
-    drawn = [sample_available_side("a", {}, rng) for _ in range(10000)]
+    drawn = [sample_available_side(item("a"), {}, rng) for _ in range(10000)]
     assert 0.48 < drawn.count("w") / 10000 < 0.52
     # With one side left there is nothing to randomize.
     assert {
-        sample_available_side("a", {sample_key("a", "b"): SAMPLE_LIMIT}) for _ in range(20)
+        sample_available_side(item("a"), {sample_key("a", "b"): SAMPLE_LIMIT}) for _ in range(20)
     } == ({"w"})
 
 

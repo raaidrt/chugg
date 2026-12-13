@@ -129,7 +129,7 @@ async def run(repository: Repository, controls: Controls) -> str:
     app.dispatch("start", "")
     await settle(app)
     assert app.drill
-    drawn = app.drill.line["id"]
+    drawn = app.drill.item["id"]
     app.dispatch("start", "sicilian-defense-najdorf-variation")
     await settle(app)
     recent = (await reload()).recent_ids
@@ -143,7 +143,7 @@ async def run(repository: Repository, controls: Controls) -> str:
     assert feed.preferences == {"side": "b", "familyId": "french-defense"}
     feed.dispatch("start", "")
     await settle(feed)
-    assert feed.drill and feed.drill.line["familyId"] == "french-defense"
+    assert feed.drill and feed.drill.item["meta"]["familyId"] == "french-defense"
     assert feed.drill.side == "b"
     checks.append("Family and side feed filters persist as preferences and drive new drills")
     feed.dispatch("reset-history", "")

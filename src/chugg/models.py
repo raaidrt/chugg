@@ -18,6 +18,36 @@ class OpeningLine(TypedDict):
     description: str
 
 
+# The kinds of content the feed can serve; openings are the only kind the catalog ships.
+FeedKind = Literal["opening", "puzzle"]
+
+
+class FeedItem(TypedDict):
+    """One drill the feed can serve, whatever its content kind.
+
+    The board starts at ``fen``; ``setup`` is auto-played before anyone is asked to move;
+    then ``solution`` lists every remaining ply in order, the user's and the opponent's
+    alternating. At the user's plies any listed move is accepted; at the opponent's the
+    first is played. ``side`` is fixed when the content has one (puzzles), or ``None``
+    when the sampler chooses it (openings). ``id`` is the stable key progress and the
+    sampling history use; for openings it is the catalog line ID.
+    """
+
+    id: str
+    kind: FeedKind
+    fen: str
+    side: Side | None
+    setup: list[str]
+    solution: list[list[str]]
+    title: str
+    # Filterable labels: family ID and ECO code for openings.
+    tags: list[str]
+    # Sampling weight: an opening's popularity.
+    weight: float
+    # Kind-specific display fields: eco, familyId, family, description for openings.
+    meta: dict[str, str]
+
+
 class DrillResult(TypedDict):
     lineId: str
     side: Side

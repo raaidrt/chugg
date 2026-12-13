@@ -11,7 +11,7 @@ import chess
 from chugg.catalog import families, openings
 from chugg.models import LineProgress, SideFilter
 from chugg.sampling import EXPLORATION_MAX, EXPLORATION_MIN
-from chugg.trainer import Drill, notation, player_move_count
+from chugg.trainer import Drill, notation
 from chugg.ui_types import ButtonAction
 
 ICONS = cast(dict[str, str], json.loads((Path(__file__).parent / "data/icons.json").read_text()))
@@ -309,9 +309,8 @@ def chessboard(drill: Drill) -> str:
     ranks = range(8, 0, -1) if drill.side == "w" else range(1, 9)
     board = drill.board
     destinations = drill.destinations
-    moves = drill.line["moves"]
-    last = moves[drill.ply - 1] if drill.ply else ""
-    hint = moves[drill.ply] if drill.hint and not drill.done else ""
+    last = drill.last_move
+    hint = drill.expected[0] if drill.hint and drill.expected else ""
     interactive = drill.own_turn and not drill.promotion
     squares: list[str] = []
     for ri, rank in enumerate(ranks):
@@ -364,15 +363,16 @@ def chessboard(drill: Drill) -> str:
 
 
 def trainer(drill: Drill) -> str:
-    line = drill.line
+    item = drill.item
     if drill.introducing:
         return f"""
             <main class="opening-intro" aria-live="polite">
-                <h1 class="opening-intro-title">{e(line["name"])}</h1>
+                <h1 class="opening-intro-title">{e(item["title"])}</h1>
             </main>
         """
-    completed = player_move_count(line["moves"], drill.side, drill.ply)
-    total = player_move_count(line["moves"], drill.side)
+    eco = f'<span class="eco-tag">{e(item["meta"]["eco"])}</span>' if "eco" in item["meta"] else ""
+    completed = drill.user_moves(drill.ply)
+    total = drill.user_moves()
     message = (
         "Line complete." if drill.done else drill.message if drill.own_turn else "Chugg is moving…"
     )
@@ -440,9 +440,9 @@ def trainer(drill: Drill) -> str:
             <header class="training-heading">
                 {button(icon("X", 20), "practice", "icon-button trainer-exit", label="Back to home")}
                 <div class="training-heading-text">
-                    <h1 class="training-title" tabindex="-1">{e(line["name"])}</h1>
+                    <h1 class="training-title" tabindex="-1">{e(item["title"])}</h1>
                     <div class="training-meta">
-                        <span class="eco-tag">{line["eco"]}</span>
+                        {eco}
                         <span>{"White" if drill.side == "w" else "Black"}</span>
                         <span class="training-count">{completed}/{total}</span>
                     </div>
@@ -471,5 +471,5 @@ def trainer(drill: Drill) -> str:
 
 
 def moves_dialog(drill: Drill) -> str:
-    moves = notation(drill.line["moves"][: drill.ply]) if drill.ply else "No moves yet."
+    moves = notation(drill.moves, drill.item["fen"]) if drill.moves else "No moves yet."
     return f'<p class="move-notation">{e(moves)}</p>'

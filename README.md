@@ -33,7 +33,8 @@ uv run chugg preview
 [Pyodide 314.0.6](https://pyodide.org/en/stable/usage/downloading-and-deploying.html) runs CPython 3.14 directly in the browser. The static distribution bundles the interpreter, standard library, application source, python-chess, catalog, icons, and original CSS. All practice and progress processing happens on the device. There are no runtime third-party requests.
 
 - `src/chugg/models.py`: typed domain and version 1 backup schemas.
-- `trainer.py`, `sampling.py`, `progress.py`: chess/drill state, weighted selection, and backup validation/merging; independent of browser APIs.
+- `feed.py`: the generic `FeedItem` every drill is built from — a starting FEN, auto-played setup moves, and the accepted moves at each ply. `catalog.py` turns each opening line into one, keeping its stable ID.
+- `trainer.py`, `sampling.py`, `progress.py`: chess/drill state, weighted selection, and backup validation/merging; independent of browser APIs. A drill keeps its current board and pushes or pops moves rather than replaying the line, so it can start from any position with either side to move.
 - `app.py`, `views.py`, `dialogs.py`: Python controller and HTML presentation using the existing design and copy.
 - `browser.py`, `storage.py`: typed browser boundary and atomic IndexedDB repository.
 - `web/host.js`: browser primitives for DOM events, transactions, downloads, and service-worker registration. `web/bootstrap.js` loads Python; `web/sw.js` implements the browser-required service worker. These small platform adapters contain no chess, sampling, backup-validation, or UI-rendering rules.

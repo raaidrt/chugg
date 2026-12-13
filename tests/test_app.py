@@ -118,7 +118,7 @@ def test_cooldown_survives_a_reload_and_resets_with_history() -> None:
         app.dispatch("start", "")
         await settle(app)
         assert app.drill
-        first = app.drill.line["id"]
+        first = app.drill.item["id"]
         picked = next(row["id"] for row in openings if row["id"] != first)
         app.dispatch("start", picked)
         await settle(app)
@@ -148,7 +148,7 @@ def test_feed_filters_are_saved_preferences_that_drive_the_draw() -> None:
         for _ in range(len(sicilian)):
             reloaded.dispatch("start", "")
             assert reloaded.drill
-            assert reloaded.drill.line["familyId"] == "sicilian-defense"
+            assert reloaded.drill.item["meta"]["familyId"] == "sicilian-defense"
             assert reloaded.drill.side == "b"
         await settle(reloaded)
         assert sum(reloaded.sampled.values()) == len(sicilian)

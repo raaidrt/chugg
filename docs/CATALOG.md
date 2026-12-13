@@ -8,7 +8,7 @@ No explorer, game archive, account, or server is contacted while using the train
 
 `scripts/catalog-selection.json` contains the selected ECO codes, names, and PGN sequences from [Lichess chess-openings](https://github.com/lichess-org/chess-openings/tree/4b8622759e7ae6f93f011cc6c83a3823401ab45e), pinned to commit `4b8622759e7ae6f93f011cc6c83a3823401ab45e`. That dataset is CC0. We selected the shortest upstream sequence for each chosen name; where lengths tie, PGN text determines the choice. There is no invented extension of a named line.
 
-`uv run chugg catalog-build` uses python-chess to validate the PGNs and convert them to UCI moves. It generates `src/chugg/data/catalog.json`, including source metadata and a content-derived catalog version. Stable line IDs are independent of popularity counts. Preserve an ID when only its metadata changes; use a new ID if the actual training sequence changes, so existing progress is not attached to a different drill.
+`uv run chugg catalog-build` uses python-chess to validate the PGNs and convert them to UCI moves. It generates `src/chugg/data/catalog.json`, including source metadata and a content-derived catalog version. Stable line IDs are independent of popularity counts. Preserve an ID when only its metadata changes; use a new ID if the actual training sequence changes, so existing progress is not attached to a different drill. The catalog file format is unchanged; at load time `src/chugg/catalog.py` converts each line into a feed item (`kind: "opening"`, the standard starting FEN, no setup moves, one accepted move per ply, the family ID and ECO code as tags, and popularity as the sampling weight) with the line's ID as its ID.
 
 ## What “popularity” means in this release
 

@@ -6,9 +6,10 @@ from typing import TypedDict, cast
 
 import pytest
 
-from chugg.catalog import catalog, openings
+from chugg.catalog import catalog, items_by_id, openings
 from chugg.catalog_build import Reference, Selection, generate
-from chugg.trainer import notation, position_at
+from chugg.models import Side
+from chugg.trainer import Drill, notation, position_at
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ROOT = Path(__file__).parents[1]
@@ -36,6 +37,26 @@ def test_every_position_notation_and_legal_move_matches_chess_js(reference: Line
         assert board.fen() == expected["fen"]
         assert notation(line["moves"][:ply]) == expected["san"]
         assert sorted(move.uci() for move in board.legal_moves) == expected["legal"]
+
+
+@pytest.mark.parametrize("side", ["w", "b"])
+@pytest.mark.parametrize("reference", POSITIONS, ids=[row["id"] for row in POSITIONS])
+def test_feed_item_drills_walk_the_golden_positions(reference: LinePositions, side: Side) -> None:
+    # The same fixtures, read through the opening's feed item and the drill's cached board.
+    drill = Drill(items_by_id[reference["id"]], side, introducing=False)
+    for ply, expected in enumerate(reference["plies"]):
+        assert drill.ply == ply
+        assert drill.board.fen() == expected["fen"]
+        assert notation(drill.moves) == expected["san"]
+        assert sorted(move.uci() for move in drill.board.legal_moves) == expected["legal"]
+        if drill.done:
+            break
+        if drill.own_turn:
+            uci = drill.expected[0]
+            drill.attempt(uci[:2], uci[2:4], uci[4:])
+        else:
+            drill.reply()
+    assert drill.done and drill.mistakes == 0 and drill.ply == len(reference["plies"]) - 1
 
 
 def test_catalog_regeneration_preserves_every_field_and_version() -> None:

@@ -1,11 +1,11 @@
-"""Popularity-weighted sampling with exploration, cooldown, and per-side draw history."""
+"""Weighted feed-item sampling with exploration, cooldown, and per-side draw history."""
 
 from collections.abc import Callable, Mapping, Sequence
 from math import isfinite
 from random import Random
 from typing import cast
 
-from chugg.models import OpeningLine, Side, SideFilter
+from chugg.models import FeedItem, Side, SideFilter
 from chugg.progress import MAX_COUNT, integer, mapping, valid_id
 
 POPULARITY_EXPONENT = 0.7
@@ -106,76 +106,74 @@ def weighted_pick[T](
     return items[-1]
 
 
-def feed_sides(side: SideFilter = "any") -> tuple[Side, ...]:
-    """The sides a feed draws for: both, unless the feed is filtered to one."""
-    return SIDES if side == "any" else (side,)
+def feed_sides(side: SideFilter = "any", fixed: Side | None = None) -> tuple[Side, ...]:
+    """The sides a feed draws for: both, unless the feed or the item fixes one."""
+    sides = SIDES if side == "any" else (side,)
+    return sides if fixed is None else tuple(option for option in sides if option == fixed)
 
 
-def in_family(lines: Sequence[OpeningLine], family_id: str = "all") -> list[OpeningLine]:
-    """The lines of one opening family; empty or "all" keeps every line."""
-    return [
-        line
-        for line in lines
-        if not family_id or family_id == "all" or line["familyId"] == family_id
-    ]
+def with_tag(items: Sequence[FeedItem], tag: str = "all") -> list[FeedItem]:
+    """The items carrying one tag (an opening family ID); empty or "all" keeps every item."""
+    return [item for item in items if not tag or tag == "all" or tag in item["tags"]]
 
 
 def available_sides(
-    line_id: str, sampled: Mapping[str, int] | None = None, side: SideFilter = "any"
+    item: FeedItem, sampled: Mapping[str, int] | None = None, side: SideFilter = "any"
 ) -> list[Side]:
-    """Sides this opening can still be drawn for: fewer than SAMPLE_LIMIT draws so far."""
+    """Sides this item can still be drawn for: fewer than SAMPLE_LIMIT draws so far."""
     counts = sampled or {}
     return [
         option
-        for option in feed_sides(side)
-        if counts.get(sample_key(line_id, option), 0) < SAMPLE_LIMIT
+        for option in feed_sides(side, item["side"])
+        if counts.get(sample_key(item["id"], option), 0) < SAMPLE_LIMIT
     ]
 
 
-def available_lines(
-    lines: Sequence[OpeningLine],
+def available_items(
+    items: Sequence[FeedItem],
     sampled: Mapping[str, int] | None = None,
     side: SideFilter = "any",
-) -> list[OpeningLine]:
-    """Lines rejection sampling still accepts: at least one side left to draw."""
-    return [line for line in lines if available_sides(line["id"], sampled, side)]
+) -> list[FeedItem]:
+    """Items rejection sampling still accepts: at least one side left to draw."""
+    return [item for item in items if available_sides(item, sampled, side)]
 
 
 def remaining_draws(
-    lines: Sequence[OpeningLine],
+    items: Sequence[FeedItem],
     sampled: Mapping[str, int] | None = None,
     *,
     family_id: str = "all",
     side: SideFilter = "any",
 ) -> int:
-    """How many opening-and-side drills the (filtered) sampler can still produce."""
-    return sum(
-        len(available_sides(line["id"], sampled, side)) for line in in_family(lines, family_id)
-    )
+    """How many item-and-side drills the (filtered) sampler can still produce."""
+    return sum(len(available_sides(item, sampled, side)) for item in with_tag(items, family_id))
 
 
 def total_draws(
-    lines: Sequence[OpeningLine], *, family_id: str = "all", side: SideFilter = "any"
+    items: Sequence[FeedItem], *, family_id: str = "all", side: SideFilter = "any"
 ) -> int:
-    """How many opening-and-side drills the (filtered) feed holds before any draws."""
-    return len(in_family(lines, family_id)) * len(feed_sides(side))
+    """How many item-and-side drills the (filtered) feed holds before any draws."""
+    return sum(len(feed_sides(side, item["side"])) for item in with_tag(items, family_id))
 
 
 def sample_available_side(
-    line_id: str,
+    item: FeedItem,
     sampled: Mapping[str, int] | None = None,
     rng: Callable[[], float] | None = None,
     side: SideFilter = "any",
 ) -> Side:
-    """Pick a side the opening can still be drawn for; random while both remain."""
-    sides = available_sides(line_id, sampled, side)
+    """Pick a side the item can still be drawn for; random while both remain."""
+    sides = available_sides(item, sampled, side)
     if len(sides) == 1:
         return sides[0]
-    return sample_side(rng) if side == "any" else side
+    if not sides:
+        # Nothing left to draw: callers check first, but stay within the filters anyway.
+        return item["side"] or (sample_side(rng) if side == "any" else side)
+    return sample_side(rng)
 
 
-def sample_opening(
-    lines: Sequence[OpeningLine],
+def sample_item(
+    items: Sequence[FeedItem],
     *,
     family_id: str = "all",
     side: SideFilter = "any",
@@ -183,19 +181,14 @@ def sample_opening(
     sampled: Mapping[str, int] | None = None,
     exploration: float = EXPLORATION_MIN,
     rng: Callable[[], float] | None = None,
-) -> OpeningLine | None:
-    # Rejecting up front draws from the same distribution as redrawing until a line is
-    # accepted, without the unbounded retries; exhausting every line and side yields no
+) -> FeedItem | None:
+    # Rejecting up front draws from the same distribution as redrawing until an item is
+    # accepted, without the unbounded retries; exhausting every item and side yields no
     # pick at all.
-    remaining = available_lines(in_family(lines, family_id), sampled, side)
+    remaining = available_items(with_tag(items, family_id), sampled, side)
     if not remaining:
         return None
     recent = set(recent_ids)
-    # Unlike the sampling limit, the cooldown yields rather than run out of openings.
-    pool = [line for line in remaining if line["id"] not in recent] or remaining
-    return weighted_pick(
-        pool,
-        lambda line: line["popularity"],
-        rng or Random().random,
-        exploration,
-    )
+    # Unlike the sampling limit, the cooldown yields rather than run out of items.
+    pool = [item for item in remaining if item["id"] not in recent] or remaining
+    return weighted_pick(pool, lambda item: item["weight"], rng or Random().random, exploration)
