@@ -30,9 +30,9 @@ def test_static_distribution_is_complete_and_scoped(tmp_path: Path, base: str) -
         ).hexdigest()[:16]
     )
     total = len(openings) * len(SIDES)
-    assert data["home"] == shell.home(EXPLORATION_MIN, total)
+    assert data["home"] == shell.home(EXPLORATION_MIN, 0, total)
     # Before any script runs, the controls are visible but disabled.
-    assert f'<div id="root">{shell.home(EXPLORATION_MIN, total, ready=False)}</div>' in html
+    assert f'<div id="root">{shell.home(EXPLORATION_MIN, 0, total, ready=False)}</div>' in html
     assert base + "shell.js" in (output / "sw.js").read_text()
     worker = (output / "sw.js").read_text()
     assert "__CACHE__" not in worker and "__PREFIX__" not in worker

@@ -29,6 +29,16 @@ Verified on a devbox on December 13, 2026, with headless Chromium 160 at a 390 �
 - A tap the shell can't answer (the menu) was answered once Python took over. All 13 browser IndexedDB contracts still pass.
 - Not exercised: physical phones, Safari, and a first visit whose `localStorage` is unavailable (the shell then falls back to the build's drill each time).
 
+## Endless feed (issue #4)
+
+Verified on a devbox on December 13, 2026, with headless Chromium at a 390 × 844 viewport:
+
+- `uv run pytest`: 191 passed. Deterministic seeded sampler tests cover: a line that is always missed returns at least every 10 drills in a simulated 300-drill session on the full catalog and comes up more than 3× as often as any clean line, whose average gap is more than 3× longer. Also covered: missed and hinted drills are due before clean ones; reviews come lowest box first; the review/new mix is about 70/30; early review when everything is seen; a 600-drill session never runs dry and never repeats a family back to back.
+- App tests with an in-memory host: a drill with a mistake is saved in box 0 and shows as a due review after a reload; version 1 records on the device derive a schedule; with every drill scheduled in the future the home screen says "all caught up" and Start keeps serving drills; runs the first-drill shell finished before Python booted are saved once, with their schedule.
+- All 13 real-browser IndexedDB contracts pass, including the new ones: completions save their schedule per line and side, version 2 backups carry and restore it, and upgrading a version 1 database keeps its records, derives their schedule, and drops the `sampled` tally.
+- Browser: a drill finished in the shell with one wrong move, then left before Python loaded, was saved in box 0 once Python took over ("1 review due and 89 new drills to come."). The next visit's drill saved in `localStorage` came from the scheduler, and a reload played it. `scripts/first-board-timing.cjs` still reports an unchanged DOM at handoff, cold and cached.
+- Not exercised: physical phones, Safari, and a stale pre-version-2 tab open during the upgrade.
+
 ## Previous release
 
 The former React/TypeScript release was verified and deployed on September 11, 2026. Its original source, test suite, and verification record remain in Git history. This migration is a separate commit and does not overwrite that release.

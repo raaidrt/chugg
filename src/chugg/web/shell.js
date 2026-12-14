@@ -34,6 +34,9 @@ let side = item?.side || (Math.random() < 0.5 ? 'w' : 'b');
 const moves = item?.line.moves || [];
 let drawn = null;
 let drill = null;
+// Every run of the drawn drill played to the end, so Python can save each one and schedule it.
+const results = [];
+let finished = null;
 let queue = [];
 let exploration = null;
 let timer = null;
@@ -165,6 +168,10 @@ function trainer() {
 }
 
 function render(focus = '') {
+  if (drill && done() && finished !== drill) {
+    finished = drill;
+    results.push({mistakes: drill.mistakes, hints: drill.hints, completedAt: Date.now()});
+  }
   host.render(drill ? `<div class="app-shell" data-training="true">${trainer()}<div class="update-notice"></div></div>` : home, focus);
   settled();
 }
@@ -220,7 +227,7 @@ if (host) {
     active = false;
     clearTimeout(timer);
     const delay = timer === null ? null : Math.max(0, due - performance.now()) / 1000;
-    return JSON.stringify({drawn, drill, exploration, queue, delay});
+    return JSON.stringify({drawn, drill, results, exploration, queue, delay});
   };
   host.prepare = text => {
     try {
@@ -232,7 +239,7 @@ if (host) {
     host.bind(dispatch);
     render();
   } else if (home) {
-    // Nothing to play before Python (every drill retired): show the saved home, Start waiting.
+    // Nothing the shell can play (a line with a promotion): show the saved home, Start waiting.
     host.render(home, '');
     document.querySelector('#root .start-button')?.setAttribute('disabled', '');
   }

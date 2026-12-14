@@ -85,13 +85,14 @@ def build(*, base: str = "/", output: Path | None = None) -> Path:
     release = hashlib.sha256(
         (output / "app.zip").read_bytes() + (output / "shell.js").read_bytes()
     ).hexdigest()[:16]
+    # A first visit has seen nothing yet: every opening is a new drill from each side.
     data = shell.static(release, openings, EXPLORATION_MIN, len(openings) * len(SIDES))
     html = (
         (ROOT / "index.html")
         .read_text()
         .replace("%BASE_URL%", base)
         # Controls stay disabled until a script can answer them.
-        .replace("%HOME%", shell.home(EXPLORATION_MIN, len(openings) * len(SIDES), ready=False))
+        .replace("%HOME%", shell.home(EXPLORATION_MIN, 0, len(openings) * len(SIDES), ready=False))
         .replace("%SHELL%", shell.script(data))
     )
     (output / "index.html").write_text(html)

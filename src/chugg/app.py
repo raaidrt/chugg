@@ -10,17 +10,17 @@ from typing import TypedDict, assert_never, cast
 from chugg import dialogs, shell, views
 from chugg.browser import Host, ProxyFactory
 from chugg.catalog import openings
-from chugg.models import LineProgress, Side
+from chugg.models import DrillResult, LineProgress, OpeningLine, Side
 from chugg.progress import now_ms
 from chugg.sampling import (
     EXPLORATION_MAX,
     EXPLORATION_MIN,
-    count_sample,
+    feed_status,
+    line_entry,
+    next_drill,
     push_recent,
-    remaining_draws,
-    sample_available_side,
-    sample_opening,
     sample_side,
+    schedule_of,
 )
 from chugg.storage import Repository
 from chugg.trainer import Drill
@@ -39,6 +39,10 @@ class OfflineState(TypedDict):
     error: bool
 
 
+ENTRIES = [line_entry(line) for line in openings]
+LINES = {line["id"]: line for line in openings}
+
+
 class App:
     def __init__(self, host: Host, proxy: ProxyFactory) -> None:
         self.host = host
@@ -47,7 +51,6 @@ class App:
         self.offline: OfflineState = {"ready": False, "refresh": False, "error": False}
         self.page: Page = "practice"
         self.progress: list[LineProgress] = []
-        self.sampled: dict[str, int] = {}
         self.recent_ids: list[str] = []
         self.exploration = EXPLORATION_MIN
         self.drill: Drill | None = None
@@ -77,7 +80,7 @@ class App:
     async def initialize(self) -> None:
         try:
             snapshot = await self.repository.snapshot()
-            self.progress, self.sampled = snapshot["progress"], snapshot["sampled"]
+            self.progress = snapshot["progress"]
             self.recent_ids = snapshot["recent"]
             if snapshot["exploration"] is not None:
                 self.exploration = snapshot["exploration"]
@@ -103,28 +106,45 @@ class App:
         if not found:
             return
         line, side = found
-        # The shell's draw counts exactly like one made here when Start was pressed.
-        self.sampled = count_sample(line["id"], side, self.sampled)
+        # The shell's draw goes on the cooldown exactly like one made here on Start.
         self.recent_ids = push_recent(line["id"], self.recent_ids)
-        self.spawn(self.save_sample(line["id"], side))
+        self.spawn(self.remember_recent(line["id"]))
+        # Every run the shell saw through to the end is saved, with its schedule.
+        results: list[DrillResult] = [
+            {"lineId": line["id"], "side": side, **result} for result in state["results"]
+        ]
+        if results:
+            self.spawn(self.save_results(results))
         self.drill = shell.adopt(state, line, side)
+        if self.drill and self.drill.done and results:
+            # Its result is already among those saved above.
+            self.drill.reported = True
         self.schedule(state["delay"])
+
+    def next_pick(self) -> tuple[OpeningLine, Side] | None:
+        """The feed's next drill: due reviews, new lines, or an early review; never exhausted."""
+        pick = next_drill(
+            ENTRIES,
+            schedule_of(self.progress),
+            recent_ids=self.recent_ids,
+            exploration=self.exploration,
+            now=now_ms(),
+        )
+        return (LINES[pick.id], pick.side) if pick else None
+
+    def feed_status(self) -> tuple[int, int]:
+        return feed_status(ENTRIES, schedule_of(self.progress), now_ms())
 
     def prepare_next(self) -> None:
         """Draw the next visit's first drill now, so the shell can play it before Python boots."""
-        key = json.dumps([self.sampled, self.recent_ids, self.exploration], sort_keys=True)
+        key = json.dumps([self.progress, self.recent_ids, self.exploration], sort_keys=True)
         if not self.ready or key == self.prepared:
             return
         self.prepared = key
-        line = sample_opening(
-            openings,
-            recent_ids=self.recent_ids,
-            sampled=self.sampled,
-            exploration=self.exploration,
-        )
-        side = sample_available_side(line["id"], self.sampled) if line else "w"
-        remaining = remaining_draws(openings, self.sampled)
-        self.host.prepare(json.dumps(shell.prepared(line, side, self.exploration, remaining)))
+        pick = self.next_pick()
+        line, side = pick if pick else (None, "w")
+        due, new = self.feed_status()
+        self.host.prepare(json.dumps(shell.prepared(line, side, self.exploration, due, new)))
 
     def render(self, focus: str = "") -> None:
         body = "" if self.drill or self.page == "practice" else views.header()
@@ -139,9 +159,7 @@ class App:
                 case "progress":
                     body += views.progress_page(self.progress, self.host.date)
                 case "practice":
-                    body += views.home(
-                        self.ready, self.exploration, remaining_draws(openings, self.sampled)
-                    )
+                    body += views.home(self.ready, self.exploration, *self.feed_status())
                 case _:
                     assert_never(self.page)
         body += '<div class="update-notice">' + self.offline_view() + "</div>"
@@ -239,29 +257,24 @@ class App:
         self.schedule()
 
     async def save(self, drill: Drill) -> None:
+        await self.save_results(
+            [
+                {
+                    "lineId": drill.line["id"],
+                    "side": drill.side,
+                    "hints": drill.hints,
+                    "mistakes": drill.mistakes,
+                    "completedAt": now_ms(),
+                }
+            ]
+        )
+
+    async def save_results(self, results: list[DrillResult]) -> None:
         try:
-            self.progress = (
-                await self.repository.record(
-                    {
-                        "lineId": drill.line["id"],
-                        "side": drill.side,
-                        "hints": drill.hints,
-                        "mistakes": drill.mistakes,
-                        "completedAt": now_ms(),
-                    }
-                )
-            )["progress"]
+            self.progress = (await self.repository.record(*results))["progress"]
         except Exception:
             self.error = "Your line is complete, but we couldn’t save this result. Export a backup from Settings if device storage is full."
         self.render()
-
-    async def save_sample(self, line_id: str, side: Side) -> None:
-        try:
-            self.sampled = (await self.repository.record_sample(line_id, side))["sampled"]
-        except Exception:
-            # The drill continues; this draw is only missing from a future session's tally.
-            self.error = "We couldn’t save this draw, so it may come up again after a reload."
-            self.render()
 
     async def remember_recent(self, line_id: str) -> None:
         try:
@@ -277,13 +290,6 @@ class App:
             self.error = "We couldn’t save your variety setting, so it may reset after a reload."
             self.render()
 
-    async def reset_history(self) -> None:
-        try:
-            self.sampled = (await self.repository.reset_samples())["sampled"]
-        except Exception:
-            self.error = "We couldn’t clear your sampling history on this device."
-        self.render()
-
     def dispatch_browser(self, action: str, value: str) -> None:
         # JavaScript supplies untyped strings; ignore unknown actions as before.
         if is_action(action):
@@ -298,38 +304,20 @@ class App:
                 self.drill, self.dialog, self.page = None, None, action
                 self.host.scroll()
             case "start":
-                line = (
-                    next((row for row in openings if row["id"] == value), None)
+                # A library pick gets a random side; the feed picks the side it schedules.
+                pick = (
+                    ((LINES[value], sample_side()) if value in LINES else None)
                     if value
-                    else sample_opening(
-                        openings,
-                        recent_ids=self.recent_ids,
-                        sampled=self.sampled,
-                        exploration=self.exploration,
-                    )
+                    else self.next_pick()
                 )
-                if not line:
-                    if value:
-                        return
-                    # Every line has been drawn its limit: send them home to reset.
-                    self.cancel_timer()
-                    self.drill = None
-                else:
-                    # A sampled draw takes a side the line has left; a library pick is
-                    # unrestricted because it never counts against the tally.
-                    side = (
-                        sample_side() if value else sample_available_side(line["id"], self.sampled)
-                    )
-                    self.drill = Drill(line, side)
-                    self.recent_ids = push_recent(line["id"], self.recent_ids)
-                    if not value:
-                        # Only sampled draws count. Choosing a line from the library is
-                        # the user's own pick, not one of ours to retire.
-                        self.sampled = count_sample(line["id"], side, self.sampled)
-                        self.spawn(self.save_sample(line["id"], side))
-                    else:
-                        self.spawn(self.remember_recent(line["id"]))
-                    self.schedule()
+                if not pick:
+                    # An unknown library id, or (with no catalog at all) nothing to draw.
+                    return
+                line, side = pick
+                self.drill = Drill(line, side)
+                self.recent_ids = push_recent(line["id"], self.recent_ids)
+                self.spawn(self.remember_recent(line["id"]))
+                self.schedule()
                 self.dialog, self.page = None, "practice"
                 self.host.scroll()
             case "exploration":
@@ -341,10 +329,6 @@ class App:
                     return
                 self.exploration = min(EXPLORATION_MAX, max(EXPLORATION_MIN, alpha))
                 self.spawn(self.save_exploration(self.exploration))
-            case "reset-history":
-                self.sampled = {}
-                self.recent_ids = []
-                self.spawn(self.reset_history())
             case "replay":
                 if self.drill:
                     self.drill = Drill(self.drill.line, self.drill.side, introducing=False)

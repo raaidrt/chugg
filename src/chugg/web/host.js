@@ -7,10 +7,14 @@ const notify = () => dispatch('offline', JSON.stringify(offline));
 function database() {
   return new Promise((resolve, reject) => {
     if (!globalThis.indexedDB) return reject(new Error('Device storage is unavailable. Progress cannot be saved in this browser.'));
-    const request = indexedDB.open('chugg', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('progress', {keyPath: ['lineId', 'side']});
-      request.result.createObjectStore('settings');
+    // Version 2: progress records carry a spaced-repetition schedule. Python derives it for
+    // version 1 records when it reads them, so the upgrade only drops the retired draw tally.
+    const request = indexedDB.open('chugg', 2);
+    request.onupgradeneeded = event => {
+      if (event.oldVersion < 1) {
+        request.result.createObjectStore('progress', {keyPath: ['lineId', 'side']});
+        request.result.createObjectStore('settings');
+      } else request.transaction.objectStore('settings').delete('sampled');
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -25,7 +29,7 @@ async function transaction(mutation) {
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['progress', 'settings'], mutation ? 'readwrite' : 'readonly');
-    let failure, result, pending = 5;
+    let failure, result, pending = 4;
     const snapshot = {};
     tx.oncomplete = () => { db.close(); resolve(JSON.stringify(result)); };
     tx.onabort = () => { db.close(); reject(failure || tx.error || new Error('Device storage is unavailable.')); };
@@ -38,7 +42,6 @@ async function transaction(mutation) {
         if (mutation) {
           for (const row of result.progress) tx.objectStore('progress').put(row);
           if (result.preferences) tx.objectStore('settings').put(result.preferences, 'preferences');
-          if (result.sampled) tx.objectStore('settings').put(result.sampled, 'sampled');
           if (typeof result.exploration === 'number') tx.objectStore('settings').put(result.exploration, 'exploration');
           if (Array.isArray(result.recent)) tx.objectStore('settings').put(result.recent, 'recent');
         }
@@ -48,8 +51,6 @@ async function transaction(mutation) {
     rows.onsuccess = () => {snapshot.progress = rows.result; loaded();};
     const prefs = tx.objectStore('settings').get('preferences');
     prefs.onsuccess = () => {snapshot.preferences = prefs.result || null; loaded();};
-    const sampled = tx.objectStore('settings').get('sampled');
-    sampled.onsuccess = () => {snapshot.sampled = sampled.result || {}; loaded();};
     const exploration = tx.objectStore('settings').get('exploration');
     exploration.onsuccess = () => {snapshot.exploration = exploration.result ?? null; loaded();};
     const recent = tx.objectStore('settings').get('recent');

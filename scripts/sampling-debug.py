@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Measure observed sampling probabilities against the sampler's intent.
+"""Measure observed new-drill probabilities against the scheduler's intent.
+
+Every draw is made with an empty schedule, so each pick is a new drill and the weighting
+(popularity, exploration) is all that decides it. The cooldown and the family variety rule
+still apply unless --no-cooldown is given.
 
 Local diagnostics only; nothing here ships in the app bundle. Examples:
 
@@ -14,13 +18,16 @@ from math import isfinite, sqrt
 from random import Random
 
 from chugg.catalog import openings
-from chugg.sampling import POPULARITY_EXPONENT, sample_opening
+from chugg.sampling import POPULARITY_EXPONENT, line_entry, next_drill
+
+ENTRIES = [line_entry(row) for row in openings]
+NAMES = {row["id"]: row["name"] for row in openings}
 
 log = logging.getLogger("sampling-debug")
 
 
 def expected_probabilities(exploration: float) -> dict[str, float]:
-    """What weighted_pick intends per line, ignoring the cooldown interaction."""
+    """What weighted_pick intends per line, ignoring the cooldown and variety interaction."""
     n = len(openings)
     weights = [max(row["popularity"], 0) ** POPULARITY_EXPONENT for row in openings]
     total = sum(weights)
@@ -39,14 +46,14 @@ def run(seed: int, exploration: float, draws: int, cooldown: bool) -> tuple[Coun
     counts: Counter[str] = Counter()
     violations = 0
     for i in range(draws):
-        selected = sample_opening(openings, recent_ids=recent, exploration=exploration, rng=rng)
-        assert selected
-        counts[selected["id"]] += 1
-        if selected["id"] in recent:
+        pick = next_drill(ENTRIES, {}, recent_ids=recent, exploration=exploration, now=0, rng=rng)
+        assert pick
+        counts[pick.id] += 1
+        if pick.id in recent:
             violations += 1
         if cooldown:
-            recent = [selected["id"], *recent][:5]
-        log.debug("draw %6d -> %s", i, selected["name"])
+            recent = [pick.id, *recent][:5]
+        log.debug("draw %6d -> %s (%s)", i, NAMES[pick.id], pick.side)
     return counts, violations
 
 

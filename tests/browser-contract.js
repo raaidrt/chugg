@@ -15,6 +15,43 @@ window.chuggTestControls = {
       return originalPut.apply(this, args);
     } : originalPut;
   },
+  // A database exactly as version 1 builds left it: records without a schedule, plus the
+  // retired per-side draw tally.
+  seedVersion1(records, settings) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('chugg', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('progress', {keyPath: ['lineId', 'side']});
+        request.result.createObjectStore('settings');
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(['progress', 'settings'], 'readwrite');
+        for (const row of JSON.parse(records)) tx.objectStore('progress').put(row);
+        for (const [key, value] of Object.entries(JSON.parse(settings))) tx.objectStore('settings').put(value, key);
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+  },
+  // What IndexedDB holds right now, bypassing the repository.
+  raw() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('chugg');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(['progress', 'settings'], 'readonly');
+        const rows = tx.objectStore('progress').getAll();
+        const keys = tx.objectStore('settings').getAllKeys();
+        tx.oncomplete = () => {
+          db.close();
+          resolve(JSON.stringify({version: db.version, progress: rows.result, settings: keys.result}));
+        };
+      };
+    });
+  },
   unavailable(enabled) { Object.defineProperty(window, 'indexedDB', {configurable: true, value: enabled ? undefined : originalIndexedDB}); }
 };
 try {
